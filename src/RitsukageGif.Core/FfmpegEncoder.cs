@@ -59,7 +59,9 @@ namespace RitsukageGif.Core
                     lines.Add("duration " + (frame.DelayMs / 1000.0).ToString("F3", CultureInfo.InvariantCulture));
                 }
 
-                lines.Add($"file '{frames[^1].Path.Replace("\\", "/").Replace("'", "'\\''")}'");
+                // Include the loop transition so palettegen in diff mode sees colors unique to the last frame.
+                var sentinel = options.Format == OutputFormat.Gif ? frames[0] : frames[^1];
+                lines.Add($"file '{sentinel.Path.Replace("\\", "/").Replace("'", "'\\''")}'");
                 lines.Add("option framerate 1000");
                 await File.WriteAllLinesAsync(manifest, lines, new UTF8Encoding(false), token);
                 string[] input = ["-f", "concat", "-safe", "0", "-i", manifest];
