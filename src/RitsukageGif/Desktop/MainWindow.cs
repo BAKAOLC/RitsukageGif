@@ -72,6 +72,7 @@ namespace RitsukageGif.Desktop
             Title = "RitsukageGif";
             Width = 287;
             Height = 420;
+            CanResize = false;
             MinWidth = 271;
             MinHeight = 390;
             FontSize = 12;
