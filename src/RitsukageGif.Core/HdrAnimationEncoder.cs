@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-
 namespace RitsukageGif.Core
 {
     public static class HdrAnimationEncoder
@@ -17,11 +15,10 @@ namespace RitsukageGif.Core
                 await foreach (var frame in frames.WithCancellation(token))
                 {
                     token.ThrowIfCancellationRequested();
-                    if (frame.Pixels.Length != checked(width * height * 8) || frame.DelayMs <= 0)
+                    if (frame.DelayMs <= 0)
                         throw new ArgumentException(UiText.Get("InvalidFrameBuffer"));
-                    var bounds = previousAlpha == frame.AlphaMode && previous is not null
-                        ? ChangedBounds(previous, frame.Pixels, width, height, token)
-                        : new(0, 0, width, height);
+                    var bounds = FrameDelta.Bounds(previousAlpha == frame.AlphaMode ? previous : null,
+                        frame.Pixels, width, height, token, 8);
                     writer.Add(frame.Pixels, bounds, frame.DelayMs, frame.AlphaMode);
                     previous = frame.Pixels;
                     previousAlpha = frame.AlphaMode;
@@ -31,41 +28,6 @@ namespace RitsukageGif.Core
                 if (count == 0) throw new InvalidOperationException(UiText.Get("NoFrames"));
                 writer.Complete();
             }, token);
-        }
-
-        private static PixelRect ChangedBounds(byte[] previous, byte[] current, int width, int height,
-            CancellationToken token)
-        {
-            var before = MemoryMarshal.Cast<byte, ulong>(previous);
-            var after = MemoryMarshal.Cast<byte, ulong>(current);
-            var left = width;
-            var right = -1;
-            var top = height;
-            var bottom = -1;
-            for (var y = 0; y < height; y++)
-            {
-                if ((y & 31) == 0) token.ThrowIfCancellationRequested();
-                var a = before.Slice(y * width, width);
-                var b = after.Slice(y * width, width);
-                if (a.SequenceEqual(b)) continue;
-                top = Math.Min(top, y);
-                bottom = y;
-                if (left > 0 && !a[..left].SequenceEqual(b[..left]))
-                {
-                    var x = 0;
-                    while (a[x] == b[x]) x++;
-                    left = x;
-                }
-
-                if (right < width - 1 && !a[(right + 1)..].SequenceEqual(b[(right + 1)..]))
-                {
-                    var x = width - 1;
-                    while (a[x] == b[x]) x--;
-                    right = x;
-                }
-            }
-
-            return right < 0 ? default : new PixelRect(left, top, right - left + 1, bottom - top + 1);
         }
     }
 }

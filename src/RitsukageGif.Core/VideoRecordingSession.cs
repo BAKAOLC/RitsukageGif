@@ -260,6 +260,7 @@ namespace RitsukageGif.Core
             var previousTimestamp = firstCaptureTimestamp;
             var previousSequence = firstCaptureSequence;
             var previousMetadata = firstMetadata;
+            var reusable = source as IReusableFrameSource;
             byte[]? spare = null;
             var written = 0;
             var captured = 1;
@@ -279,9 +280,7 @@ namespace RitsukageGif.Core
                     if (stop.IsCancellationRequested) break;
                     var generation = control.Generation;
                     if (control.IsPaused) continue;
-                    var next = source is HdrVideoFrameSource hdr
-                        ? hdr.Capture(spare, captureToken)
-                        : source.Capture(captureToken);
+                    var next = reusable?.Capture(spare, captureToken) ?? source.Capture(captureToken);
                     var capture = control.CaptureCompleted(source);
                     var captureTimestamp = source is HdrVideoFrameSource hdrSource
                         ? hdrSource.CaptureTimestamp
@@ -299,7 +298,7 @@ namespace RitsukageGif.Core
                         written++;
                     }
 
-                    if (source is HdrVideoFrameSource) spare = previous;
+                    if (reusable is not null) spare = previous;
                     previous = next;
                     previousTimestamp = captureTimestamp;
                     previousSequence = capture.Sequence;

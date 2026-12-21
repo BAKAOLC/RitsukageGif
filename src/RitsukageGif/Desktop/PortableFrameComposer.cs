@@ -5,15 +5,15 @@ namespace RitsukageGif.Desktop
 {
     internal sealed class PortableFrameComposer : IDisposable
     {
-        private readonly int _width, _height;
-        private readonly bool _retainHdr;
-        private readonly Dictionary<int, SKBitmap> _sdrSources = [], _hdrSources = [];
-        private readonly SKBitmap _sdr;
-        private readonly SKCanvas _sdrCanvas;
         private readonly SKBitmap? _hdr;
         private readonly SKCanvas? _hdrCanvas;
         private readonly SKPaint _paint = new() { IsAntialias = true };
         private readonly List<FrameColorRegion> _regions = [];
+        private readonly bool _retainHdr;
+        private readonly SKBitmap _sdr;
+        private readonly SKCanvas _sdrCanvas;
+        private readonly Dictionary<int, SKBitmap> _sdrSources = [], _hdrSources = [];
+        private readonly int _width, _height;
         private bool _hasHdr, _hasLinearPlane;
         private long _revision, _timestamp;
 
@@ -204,17 +204,19 @@ namespace RitsukageGif.Desktop
             CaptureFrameDrawing.Draw(canvas, _paint, bitmap, bounds, region, _width, _height);
         }
 
-        public CapturedFrameSet Finish(CancellationToken token)
+        public CapturedFrameSet Finish(CancellationToken token, byte[]? destination = null)
         {
-            var sdr = Read(_sdr, false, token);
+            var sdr = Read(_sdr, false, token, destination);
             var hdr = _hasLinearPlane && _hdr is not null ? Read(_hdr, true, token) : null;
             return new(sdr, hdr, _timestamp);
         }
 
-        private unsafe CapturedFrame Read(SKBitmap bitmap, bool hdr, CancellationToken token)
+        private unsafe CapturedFrame Read(SKBitmap bitmap, bool hdr, CancellationToken token,
+            byte[]? destination = null)
         {
             token.ThrowIfCancellationRequested();
-            var bytes = new byte[checked(_width * _height * (hdr ? 8 : 4))];
+            var length = checked(_width * _height * (hdr ? 8 : 4));
+            var bytes = destination?.Length == length ? destination : GC.AllocateUninitializedArray<byte>(length);
             using var pixmap = bitmap.PeekPixels();
             var info = bitmap.Info.WithAlphaType(hdr ? SKAlphaType.Premul : SKAlphaType.Unpremul);
             fixed (byte* address = bytes)

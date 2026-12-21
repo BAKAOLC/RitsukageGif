@@ -6,8 +6,6 @@ namespace RitsukageGif.Core
     {
         private readonly bool _clearCanvas;
         private readonly Stream _stream;
-        private int _delay;
-        private long _delayOffset;
 
         public GifWriter(Stream stream, int width, int height, bool clearCanvas = false, uint iterations = 0)
         {
@@ -32,27 +30,15 @@ namespace RitsukageGif.Core
             _stream.WriteByte(0x3b);
         }
 
-        public void Add(byte[] gif, PixelRect bounds, int delay)
+        public void Add(byte[] gif, PixelRect bounds, long delay)
         {
             do
             {
-                var part = Math.Min(65535, delay);
+                var part = (int)Math.Min(65535, delay);
                 if (delay - part == 1) part--;
                 AddFrame(gif, bounds, part);
                 delay -= part;
             } while (delay > 0);
-        }
-
-        public void Extend(byte[] gif, PixelRect bounds, int delay)
-        {
-            var extra = Math.Min(65535 - _delay, delay);
-            if (delay - extra == 1) extra--;
-            _delay += extra;
-            var end = _stream.Position;
-            _stream.Position = _delayOffset;
-            WriteWord(_delay);
-            _stream.Position = end;
-            if (delay > extra) Add(gif, bounds, delay - extra);
         }
 
         private void AddFrame(byte[] gif, PixelRect bounds, int delay)
@@ -88,8 +74,6 @@ namespace RitsukageGif.Core
 
             if (paletteSize == 0) throw new InvalidDataException();
             _stream.Write([0x21, 0xf9, 4, (byte)((_clearCanvas ? 8 : 4) | transparency)]);
-            _delayOffset = _stream.Position;
-            _delay = delay;
             WriteWord(delay);
             _stream.Write([transparent, 0, 0x2c]);
             WriteWord(bounds.X);

@@ -4,15 +4,15 @@ namespace RitsukageGif.Desktop
 {
     internal sealed class PortableDesktopCapture : IFrameSource, IColorFrameSource
     {
-        private readonly int _width, _height, _fps;
         private readonly bool _cursor;
+        private readonly string? _includedWindowTitle;
         private readonly List<ScreenSource> _screens = [];
-        private readonly X11Capture? _x11;
         private readonly NativeCaptureDemand? _sharedDemand;
+        private readonly int _width, _height, _fps;
+        private readonly X11Capture? _x11;
         private PortableFrameComposer _composer;
         private bool _disposed, _retainHdr;
         private PixelRect _region;
-        private readonly string? _includedWindowTitle;
 
         public PortableDesktopCapture(RecordingOptions options, PixelRect[] monitors, int width, int height,
             NativeCaptureSession? nativeSource = null, string? includedWindowTitle = null)
@@ -72,7 +72,7 @@ namespace RitsukageGif.Desktop
 
         public byte[] Capture(CancellationToken token)
         {
-            return CapturedFramePixels.ToStraightBgra(CaptureCore(token).Sdr, token);
+            return Capture(null, token);
         }
 
         public void Dispose()
@@ -85,7 +85,12 @@ namespace RitsukageGif.Desktop
             _composer.Dispose();
         }
 
-        private CapturedFrameSet CaptureCore(CancellationToken token)
+        internal byte[] Capture(byte[]? destination, CancellationToken token)
+        {
+            return CapturedFramePixels.ToStraightBgra(CaptureCore(token, destination).Sdr, token);
+        }
+
+        private CapturedFrameSet CaptureCore(CancellationToken token, byte[]? destination = null)
         {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -143,7 +148,7 @@ namespace RitsukageGif.Desktop
             }
 
             if (!available) throw new CaptureSourceLostException();
-            return _composer.Finish(token);
+            return _composer.Finish(token, destination);
         }
 
         public void Move(PixelRect region)

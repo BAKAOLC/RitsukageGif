@@ -6,8 +6,6 @@ namespace RitsukageGif.Core
     {
         private const int MaximumDelay = 0xffffff;
         private readonly Stream _stream;
-        private int _delay;
-        private long _delayOffset;
 
         public WebpAnimationWriter(Stream stream, int width, int height, uint iterations = 0)
         {
@@ -27,12 +25,12 @@ namespace RitsukageGif.Core
             stream.Write(loop);
         }
 
-        public void Add(byte[] webp, PixelRect bounds, int delay, bool blend = false)
+        public void Add(byte[] webp, PixelRect bounds, long delay, bool blend = false)
         {
             var data = ImageChunk(webp);
             do
             {
-                var part = Math.Min(delay, MaximumDelay);
+                var part = (int)Math.Min(delay, MaximumDelay);
                 if (_stream.Position + 24 + data.Length > uint.MaxValue - 1L)
                     throw new IOException(UiText.Get("RecordingTooLarge"));
                 _stream.Write("ANMF"u8);
@@ -41,25 +39,12 @@ namespace RitsukageGif.Core
                 WriteUInt24(bounds.Y / 2);
                 WriteUInt24(bounds.Width - 1);
                 WriteUInt24(bounds.Height - 1);
-                _delayOffset = _stream.Position;
-                _delay = part;
                 WriteUInt24(part);
                 // Replace the rectangle, including transparent pixels; retain the rest of the canvas.
                 _stream.WriteByte(blend ? (byte)0 : (byte)2);
                 _stream.Write(data);
                 delay -= part;
             } while (delay > 0);
-        }
-
-        public void Extend(byte[] webp, PixelRect bounds, int delay, bool blend = false)
-        {
-            var extra = Math.Min(MaximumDelay - _delay, delay);
-            var end = _stream.Position;
-            _stream.Position = _delayOffset;
-            _delay += extra;
-            WriteUInt24(_delay);
-            _stream.Position = end;
-            if (delay > extra) Add(webp, bounds, delay - extra, blend);
         }
 
         public void Complete()

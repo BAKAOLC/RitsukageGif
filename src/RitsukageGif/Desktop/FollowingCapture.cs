@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace RitsukageGif.Desktop
 {
-    internal sealed class FollowingCapture : IFrameSource, IColorFrameSource
+    internal sealed class FollowingCapture : IReusableFrameSource, IColorFrameSource
     {
         private readonly DesktopCapture _capture;
         private readonly int _frameLength;
@@ -73,6 +73,11 @@ namespace RitsukageGif.Desktop
 
         public byte[] Capture(CancellationToken token)
         {
+            return Capture(null, token);
+        }
+
+        public byte[] Capture(byte[]? destination, CancellationToken token)
+        {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
             var resolved = _region();
@@ -81,7 +86,7 @@ namespace RitsukageGif.Desktop
             {
                 SourceLost?.Invoke();
                 token.ThrowIfCancellationRequested();
-                return new byte[_frameLength];
+                return BlankFrame(destination);
             }
 
             if (region != CurrentRegion)
@@ -92,13 +97,13 @@ namespace RitsukageGif.Desktop
 
             try
             {
-                return _capture.Capture(token);
+                return _capture.Capture(destination, token);
             }
             catch (CaptureSourceLostException)
             {
                 SourceLost?.Invoke();
                 token.ThrowIfCancellationRequested();
-                return new byte[_frameLength];
+                return BlankFrame(destination);
             }
         }
 
@@ -107,6 +112,13 @@ namespace RitsukageGif.Desktop
             if (_disposed) return;
             _disposed = true;
             _capture.Dispose();
+        }
+
+        private byte[] BlankFrame(byte[]? destination)
+        {
+            if (destination?.Length != _frameLength) return new byte[_frameLength];
+            Array.Clear(destination);
+            return destination;
         }
 
         private CapturedFrameSet BlankColorFrame()

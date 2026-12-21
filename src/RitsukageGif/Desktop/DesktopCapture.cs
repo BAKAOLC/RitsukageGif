@@ -3,15 +3,15 @@ namespace RitsukageGif.Desktop
     internal sealed class DesktopCapture : IFrameSource, IColorFrameSource
     {
         private readonly Func<DisplayTopology>? _displayProvider;
+        private readonly string? _includedWindowTitle;
+        private readonly NativeCaptureSessionReference? _portalSource;
         private readonly int _width, _height;
         private bool _disposed;
         private long _nextRetry;
         private RecordingOptions _options;
         private PortableDesktopCapture? _portable;
-        private readonly NativeCaptureSessionReference? _portalSource;
         private DisplayTopology _topology;
         private WindowsDesktopCapture? _windows;
-        private readonly string? _includedWindowTitle;
 
         public DesktopCapture(RecordingOptions options, IEnumerable<PixelRect>? monitors = null,
             int? outputWidth = null, int? outputHeight = null, NativeCaptureSession? nativeSource = null,
@@ -96,6 +96,19 @@ namespace RitsukageGif.Desktop
 
         public byte[] Capture(CancellationToken token)
         {
+            return Capture(null, token);
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ReleaseSource();
+            _portalSource?.Dispose();
+        }
+
+        internal byte[] Capture(byte[]? destination, CancellationToken token)
+        {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
             var topology = _displayProvider?.Invoke() ?? _topology;
@@ -121,7 +134,7 @@ namespace RitsukageGif.Desktop
                 }
 
                 token.ThrowIfCancellationRequested();
-                var pixels = _windows?.Capture(token) ?? _portable!.Capture(token);
+                var pixels = _windows?.Capture(destination, token) ?? _portable!.Capture(destination, token);
                 token.ThrowIfCancellationRequested();
                 return pixels;
             }
@@ -132,14 +145,6 @@ namespace RitsukageGif.Desktop
                 _nextRetry = Environment.TickCount64 + 500;
                 throw;
             }
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            ReleaseSource();
-            _portalSource?.Dispose();
         }
 
         internal void Suspend()

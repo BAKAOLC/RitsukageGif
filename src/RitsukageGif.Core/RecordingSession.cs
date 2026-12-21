@@ -32,6 +32,9 @@ namespace RitsukageGif.Core
             var channel = Channel.CreateBounded<CapturedFrame>(new BoundedChannelOptions(100000)
                 { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
             var frames = new List<StoredFrame>();
+            // Keep only a few idle buffers when the encoder catches up after a burst.
+            var recycled = Channel.CreateBounded<byte[]>(Math.Min(3, capacity));
+            Action<byte[]>? recycle = null;
             var capturedCount = 0;
             var encodedCount = 0;
             var capturedFps = 0.0;
@@ -58,6 +61,8 @@ namespace RitsukageGif.Core
                 try
                 {
                     using var source = sourceFactory(options);
+                    var reusable = source as IReusableFrameSource;
+                    if (reusable is not null) recycle = pixels => recycled.Writer.TryWrite(pixels);
                     var period = 1000.0 / options.Fps;
                     var next = clock.Elapsed.TotalMilliseconds;
                     var origin = double.NaN;
@@ -83,7 +88,10 @@ namespace RitsukageGif.Core
                         (long Sequence, object? Metadata) capture;
                         try
                         {
-                            pixels = source.Capture(captureToken);
+                            if (reusable is not null && recycled.Reader.TryRead(out var buffer))
+                                pixels = reusable.Capture(buffer, captureToken);
+                            else
+                                pixels = source.Capture(captureToken);
                             captureTimestamp = Stopwatch.GetTimestamp();
                             capture = control.CaptureCompleted(source);
                         }
@@ -118,6 +126,7 @@ namespace RitsukageGif.Core
                             ReserveBacklogDisk(pixels.Length);
                             var path = Path.Combine(directory, $"capture-{sequence:D8}.bgra");
                             await File.WriteAllBytesAsync(path, pixels, abortToken);
+                            recycle?.Invoke(pixels);
                             frame = new(null, path, timestamp - origin);
                         }
                         else
@@ -177,11 +186,24 @@ namespace RitsukageGif.Core
                 else
                     await Task.Run(async () =>
                     {
+                        RawFrame? previous = null;
                         await foreach (var raw in ReadFrames())
                         {
                             // Completed frame storage is limited by the volume, not the live backlog budget.
-                            var path = Path.Combine(directory, $"{frames.Count:D8}.bmp");
-                            await BitmapSpool.WriteAsync(path, raw.Pixels, options.Width, options.Height, abortToken);
+                            string path;
+                            if (previous is not null && raw.Pixels.AsSpan().SequenceEqual(previous.Pixels))
+                            {
+                                path = frames[^1].Path;
+                            }
+                            else
+                            {
+                                path = Path.Combine(directory, $"{frames.Count:D8}.bmp");
+                                await BitmapSpool.WriteAsync(path, raw.Pixels, options.Width, options.Height,
+                                    abortToken);
+                            }
+
+                            previous?.Release();
+                            previous = raw;
                             frames.Add(new(path, raw.DelayMs));
                         }
 
@@ -304,7 +326,8 @@ namespace RitsukageGif.Core
                 {
                     if (pending is { } previous)
                         yield return new(await LoadAsync(previous),
-                            Math.Max(1, (int)(Math.Round(frame.Time) - Math.Round(previous.Time))));
+                                Math.Max(1, (int)(Math.Round(frame.Time) - Math.Round(previous.Time))))
+                            { ReturnBuffer = recycle };
                     pending = frame;
                 }
 

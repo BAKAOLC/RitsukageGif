@@ -6,7 +6,7 @@ namespace RitsukageGif.Core
     internal sealed class HdrVideoFrameSource(
         IFrameSource owner,
         IColorFrameSource source,
-        VideoRecordingOptions options) : IFrameSource, IRecordingCaptureMetadataSource
+        VideoRecordingOptions options) : IReusableFrameSource, IRecordingCaptureMetadataSource
     {
         private static readonly ushort[] PqValues = CreatePqValues();
         private byte[]? _sdrBuffer;
@@ -14,6 +14,8 @@ namespace RitsukageGif.Core
         internal long CaptureTimestamp { get; private set; }
         internal CaptureAlphaMode HdrAlphaMode { get; private set; }
         internal CaptureAlphaMode SdrAlphaMode { get; private set; }
+
+        public object? CaptureMetadata => (source as IRecordingCaptureMetadataSource)?.CaptureMetadata;
 
         public byte[] Capture()
         {
@@ -30,9 +32,7 @@ namespace RitsukageGif.Core
             owner.Dispose();
         }
 
-        public object? CaptureMetadata => (source as IRecordingCaptureMetadataSource)?.CaptureMetadata;
-
-        internal byte[] Capture(byte[]? destination, CancellationToken token)
+        public byte[] Capture(byte[]? destination, CancellationToken token)
         {
             var frames = source.CaptureFrames(token);
             CaptureTimestamp = frames.TimestampTicks;

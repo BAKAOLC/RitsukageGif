@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace RitsukageGif.Desktop
@@ -96,55 +97,9 @@ namespace RitsukageGif.Desktop
             return Capture(CancellationToken.None);
         }
 
-        public unsafe byte[] Capture(CancellationToken token)
+        public byte[] Capture(CancellationToken token)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_segments.Length == 0) throw new CaptureSourceLostException();
-            var r = _options.Region;
-            var data = new Span<byte>((void*)_pixels, checked(r.Width * r.Height * 4));
-            data.Clear();
-            foreach (var (source, destinationX, destinationY) in _segments)
-            {
-                token.ThrowIfCancellationRequested();
-                var handle = WindowsDisplayColor.ForRegion(source);
-                var monitor = WindowsDisplayColor.Bounds(handle);
-                if (_hdrCaptures.TryGetValue(monitor, out var hdr) || WindowsDisplayColor.Read(handle).Hdr)
-                {
-                    if (hdr is null)
-                    {
-                        hdr = new(handle, false, true);
-                        _hdrCaptures.Add(monitor, hdr);
-                    }
-
-                    var frame = hdr.Capture(token);
-                    if (hdr.Width != monitor.Width || hdr.Height != monitor.Height)
-                        throw new CaptureSourceLostException();
-                    for (var row = 0; row < source.Height; row++)
-                        frame.AsSpan(((source.Y - monitor.Y + row) * hdr.Width + source.X - monitor.X) * 4,
-                                source.Width * 4)
-                            .CopyTo(data.Slice(((destinationY + row) * r.Width + destinationX) * 4,
-                                source.Width * 4));
-                    continue;
-                }
-
-                if (NativeMethods.BitBlt(_memory, destinationX, destinationY, source.Width,
-                        source.Height,
-                        _screen, source.X, source.Y, 0x40cc0020) == 0)
-                    throw new CaptureSourceLostException();
-            }
-
-            if (_options.Cursor) DrawCursor();
-            if (_scaledDc != 0)
-            {
-                if (NativeMethods.StretchBlt(_scaledDc, 0, 0, _width, _height, _memory, 0, 0, r.Width,
-                        r.Height, 0x00cc0020) == 0)
-                    throw new InvalidOperationException(UiText.Get("ScaleFailed"));
-                data = new((void*)_scaledPixels, checked(_width * _height * 4));
-            }
-
-            if (NativeMethods.GdiFlush() == 0) throw new CaptureSourceLostException();
-            for (var i = 3; i < data.Length; i += 4) data[i] = 255;
-            return [.. data];
+            return Capture(null, token);
         }
 
         public void Dispose()
@@ -196,6 +151,66 @@ namespace RitsukageGif.Desktop
                 ReportCleanup(NativeMethods.ReleaseDC(0, _screen), nameof(NativeMethods.ReleaseDC));
                 _screen = 0;
             }
+        }
+
+        internal unsafe byte[] Capture(byte[]? destination, CancellationToken token)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_segments.Length == 0) throw new CaptureSourceLostException();
+            var r = _options.Region;
+            var data = new Span<byte>((void*)_pixels, checked(r.Width * r.Height * 4));
+            if (_segments.Length != 1 || _segments[0].Source != r) data.Clear();
+            foreach (var (source, destinationX, destinationY) in _segments)
+            {
+                token.ThrowIfCancellationRequested();
+                var handle = WindowsDisplayColor.ForRegion(source);
+                var monitor = WindowsDisplayColor.Bounds(handle);
+                if (_hdrCaptures.TryGetValue(monitor, out var hdr) || WindowsDisplayColor.Read(handle).Hdr)
+                {
+                    if (hdr is null)
+                    {
+                        hdr = new(handle, false, true);
+                        _hdrCaptures.Add(monitor, hdr);
+                    }
+
+                    var frame = hdr.Capture(token);
+                    if (hdr.Width != monitor.Width || hdr.Height != monitor.Height)
+                        throw new CaptureSourceLostException();
+                    for (var row = 0; row < source.Height; row++)
+                        frame.AsSpan(((source.Y - monitor.Y + row) * hdr.Width + source.X - monitor.X) * 4,
+                                source.Width * 4)
+                            .CopyTo(data.Slice(((destinationY + row) * r.Width + destinationX) * 4,
+                                source.Width * 4));
+                    continue;
+                }
+
+                if (NativeMethods.BitBlt(_memory, destinationX, destinationY, source.Width,
+                        source.Height,
+                        _screen, source.X, source.Y, 0x40cc0020) == 0)
+                    throw new CaptureSourceLostException();
+            }
+
+            if (_options.Cursor) DrawCursor();
+            if (_scaledDc != 0)
+            {
+                if (NativeMethods.StretchBlt(_scaledDc, 0, 0, _width, _height, _memory, 0, 0, r.Width,
+                        r.Height, 0x00cc0020) == 0)
+                    throw new InvalidOperationException(UiText.Get("ScaleFailed"));
+                data = new((void*)_scaledPixels, checked(_width * _height * 4));
+            }
+
+            if (NativeMethods.GdiFlush() == 0) throw new CaptureSourceLostException();
+            var result = destination?.Length == data.Length
+                ? destination
+                : GC.AllocateUninitializedArray<byte>(data.Length);
+            var input = MemoryMarshal.Cast<byte, uint>(data);
+            var output = MemoryMarshal.Cast<byte, uint>(result.AsSpan());
+            var alpha = new Vector<uint>(0xff000000);
+            var i = 0;
+            for (; i <= input.Length - Vector<uint>.Count; i += Vector<uint>.Count)
+                (new Vector<uint>(input[i..]) | alpha).CopyTo(output[i..]);
+            for (; i < input.Length; i++) output[i] = input[i] | 0xff000000;
+            return result;
         }
 
         public void Move(PixelRect region)
