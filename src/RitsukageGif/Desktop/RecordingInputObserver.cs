@@ -1,30 +1,29 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace RitsukageGif.Desktop
 {
     internal sealed partial class RecordingInputObserver : IAsyncDisposable
     {
-        private readonly Action<RecordingInputEvent> _consume;
-
-        private readonly Func<bool>? _isActive;
-
-        private readonly Channel<RecordingInputEvent> _events = Channel.CreateBounded<RecordingInputEvent>(
-            new BoundedChannelOptions(4096) { SingleReader = true, SingleWriter = true });
-        private readonly bool _recordKeyboard;
-        private readonly bool _recordMouse;
-        private readonly CancellationTokenSource _stop = new();
-        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Action<RecordingInputEvent> _consume;
 
         private readonly TaskCompletionSource _disposeCompleted =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly Channel<RecordingInputEvent> _events = Channel.CreateBounded<RecordingInputEvent>(
+            new BoundedChannelOptions(4096) { SingleReader = true, SingleWriter = true });
+
+        private readonly Func<bool>? _isActive;
         private readonly Lock _lifetime = new();
-        private CancellationTokenRegistration _registration;
-        private Exception? _failure;
-        private int _started;
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly bool _recordKeyboard;
+        private readonly bool _recordMouse;
+        private readonly CancellationTokenSource _stop = new();
         private int _disposeStarted;
         private bool _disposed;
+        private Exception? _failure;
+        private CancellationTokenRegistration _registration;
+        private int _started;
 
         internal RecordingInputObserver(bool recordKeyboard, bool recordMouse, Action<RecordingInputEvent> consume,
             Func<bool>? isActive = null)
@@ -146,9 +145,7 @@ namespace RitsukageGif.Desktop
             try
             {
                 _stop.Token.ThrowIfCancellationRequested();
-                if (OperatingSystem.IsWindows()) RunWindows();
-                else if (OperatingSystem.IsMacOS()) RunMac();
-                else RunX11();
+                RunPlatform();
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested)
             {
@@ -200,11 +197,6 @@ namespace RitsukageGif.Desktop
         {
             Interlocked.CompareExchange(ref _failure, error, null);
             Stop();
-        }
-
-        private static long NanosecondsToTimestamp(ulong nanoseconds)
-        {
-            return (long)((UInt128)nanoseconds * (ulong)Stopwatch.Frequency / 1_000_000_000);
         }
     }
 }

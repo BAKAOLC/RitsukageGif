@@ -11,13 +11,13 @@ namespace RitsukageGif.Desktop
 
         private const string RecordingCoreFoundation =
             "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
-        private nint _macTap;
 
         private nint _macRunLoop;
+        private nint _macTap;
         private ulong _macTime;
         private long _macTimestamp;
 
-        private unsafe void RunMac()
+        private unsafe void RunPlatform()
         {
             if (CGPreflightListenEventAccess() == 0)
                 throw new UnauthorizedAccessException(

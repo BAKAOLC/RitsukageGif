@@ -4,6 +4,7 @@ namespace RitsukageGif.Desktop
 {
     internal sealed partial class RecordingInputObserver
     {
+#if AVALONIA_X11
         private static readonly Dictionary<uint, Key> X11NamedKeys = new()
         {
             [KeyName("ESC")] = Key.Escape, [KeyName("TAB")] = Key.Tab, [KeyName("BKSP")] = Key.Back,
@@ -70,7 +71,7 @@ namespace RitsukageGif.Desktop
             };
             return (uint)position < (uint)row.Length ? row[position] : Key.None;
         }
-
+#elif AVALONIA_NATIVE
         private static Key MacKey(uint code)
         {
             return code switch
@@ -101,5 +102,6 @@ namespace RitsukageGif.Desktop
                 _ => Key.None,
             };
         }
+#endif
     }
 }

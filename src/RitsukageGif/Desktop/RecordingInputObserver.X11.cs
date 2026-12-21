@@ -7,7 +7,7 @@ namespace RitsukageGif.Desktop
 {
     internal sealed partial class RecordingInputObserver
     {
-        private void RunX11()
+        private void RunPlatform()
         {
             var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "RitsukageGif.MouseObserver"))
             {
@@ -125,6 +125,11 @@ namespace RitsukageGif.Desktop
                 if (text.Length < 8192)
                     text.Append(buffer, 0, Math.Min(count, 8192 - text.Length));
             return text.ToString().Trim();
+        }
+
+        private static long NanosecondsToTimestamp(ulong nanoseconds)
+        {
+            return (long)((UInt128)nanoseconds * (ulong)Stopwatch.Frequency / 1_000_000_000);
         }
 
         private static void StopRecordingHelper(Process process)

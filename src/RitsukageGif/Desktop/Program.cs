@@ -196,9 +196,16 @@ namespace RitsukageGif.Desktop
                         $"Crash monitor could not start; restart detection remains available.");
                 }
 
-            if (OperatingSystem.IsLinux() && !DesktopCapture.UsesSourceSelection) X11ErrorTrap.Initialize();
-            var lifetimeExitCode = AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace()
-                .StartWithClassicDesktopLifetime(args);
+            var builder = AppBuilder.Configure<App>().UseHarfBuzz();
+#if AVALONIA_WIN32
+            builder.UseWin32();
+#elif AVALONIA_NATIVE
+            builder.UseAvaloniaNative();
+#elif AVALONIA_X11
+            if (!DesktopCapture.UsesSourceSelection) X11ErrorTrap.Initialize();
+            builder.UseX11();
+#endif
+            var lifetimeExitCode = builder.UseSkia().LogToTrace().StartWithClassicDesktopLifetime(args);
             ProcessLogger.ZLogInformation($"Desktop lifetime returned. ExitCode={lifetimeExitCode}");
             recovery.Complete(Application.Current is App { CompletedExpectedTaskShutdown: true }
                 ? 0

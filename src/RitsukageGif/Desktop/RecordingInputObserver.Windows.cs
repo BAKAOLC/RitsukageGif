@@ -10,9 +10,9 @@ namespace RitsukageGif.Desktop
     internal sealed partial class RecordingInputObserver
     {
         [ThreadStatic] private static RecordingInputObserver? _windowsCurrent;
-        private long _windowsTimestamp;
-        private ulong _windowsTime;
         private uint _windowsModifiers;
+        private ulong _windowsTime;
+        private long _windowsTimestamp;
 
         private KeyModifiers WindowsModifiers =>
             ((_windowsModifiers & 3) != 0 ? KeyModifiers.Shift : 0) |
@@ -20,7 +20,7 @@ namespace RitsukageGif.Desktop
             ((_windowsModifiers & 48) != 0 ? KeyModifiers.Alt : 0) |
             ((_windowsModifiers & 192) != 0 ? KeyModifiers.Meta : 0);
 
-        private unsafe void RunWindows()
+        private unsafe void RunPlatform()
         {
             nint mouse = 0, keyboard = 0;
             _windowsCurrent = this;
