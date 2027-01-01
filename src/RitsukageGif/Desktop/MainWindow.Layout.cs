@@ -25,7 +25,7 @@ namespace RitsukageGif.Desktop
             Icon = new(iconStream);
             var root = new Grid();
             root.Children.Add(_backgroundView);
-            var content = new Grid { RowDefinitions = new("*,Auto,Auto,22"), Margin = new(5) };
+            var content = new Grid { RowDefinitions = new("*,Auto,Auto"), Margin = new(5) };
             var area = new Grid { ColumnDefinitions = new("110,*") };
             var left = new StackPanel
                 { Spacing = 5, Margin = new(5, 5, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -56,7 +56,7 @@ namespace RitsukageGif.Desktop
             area.Children.Add(left);
             var stats = new Grid
             {
-                RowDefinitions = new("25,25,25,Auto,Auto"),
+                RowDefinitions = new("25,25,25,Auto"),
                 ColumnDefinitions = new("Auto,*"),
                 Margin = new(5, 5, 0, 0),
             };
@@ -78,39 +78,11 @@ namespace RitsukageGif.Desktop
             _size.Text = "—";
             _size.HorizontalAlignment = HorizontalAlignment.Right;
             stats.Children.Add(_size);
-            StyleButton(_configure, 60);
-            _configure.Height = 28;
-            _configure.HorizontalAlignment = HorizontalAlignment.Right;
-            var editAnimation = new Button
-            {
-                [!ContentProperty] = LiveText.Resource("AnimationEditorOpen"),
-                Name = "OpenAnimationEditor",
-            };
-            StyleButton(editAnimation, double.NaN);
-            editAnimation.MinWidth = 68;
-            editAnimation.Height = 28;
-            editAnimation.Bind(ToolTip.TipProperty, LiveText.Resource("AnimationEditorTitle"));
-            editAnimation.Click += async (_, _) => await _host.ShowAnimationEditorAsync(LastPath);
-            var actions = new Grid
-            {
-                Name = "MainActions", ColumnDefinitions = new("Auto,Auto"),
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            editAnimation.Margin = new(0, 0, 5, 0);
-            actions.Children.Add(editAnimation);
-            Grid.SetColumn(_configure, 1);
-            actions.Children.Add(_configure);
-            Grid.SetRow(actions, 3);
-            Grid.SetColumnSpan(actions, 2);
-            stats.Children.Add(actions);
-            editAnimation.SizeChanged += (_, _) => FitActionButtons();
-            _configure.SizeChanged += (_, _) => FitActionButtons();
-
             StyleButton(_cancel, 90);
             _cancel.Height = 28;
             _cancel.HorizontalAlignment = HorizontalAlignment.Right;
             _cancel.Margin = new(0, 5, 0, 0);
-            Grid.SetRow(_cancel, 4);
+            Grid.SetRow(_cancel, 3);
             Grid.SetColumnSpan(_cancel, 2);
             stats.Children.Add(_cancel);
             stats.VerticalAlignment = VerticalAlignment.Top;
@@ -120,7 +92,6 @@ namespace RitsukageGif.Desktop
             _previewSurface.MaxHeight = 130;
             _previewSurface.HorizontalAlignment = HorizontalAlignment.Right;
             _previewSurface.VerticalAlignment = VerticalAlignment.Bottom;
-            _previewSurface.Margin = new(0, 280, 0, 0);
             // Separate rows reserve space for the controls even at large font scales.
             var upper = new Grid { RowDefinitions = new("Auto,Auto,*") };
             upper.Children.Add(area);
@@ -142,71 +113,12 @@ namespace RitsukageGif.Desktop
             _status.MaxHeight = 48;
             _status.TextTrimming = TextTrimming.CharacterEllipsis;
             content.Children.Add(_status);
-            var footer = new Grid { ColumnDefinitions = new("Auto,*,Auto") };
-            footer.Children.Add(new TextBlock
-            {
-                Text = ApplicationVersion.Display,
-                MaxWidth = 160,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                [ToolTip.TipProperty] = ApplicationVersion.Display,
-                VerticalAlignment = VerticalAlignment.Bottom,
-            });
-            var open = new Button
-            {
-                [!ContentProperty] = LiveText.Resource("OpenFolder"), FontSize = 11, Padding = new(2, 0),
-                MinHeight = 0,
-                Background = Brushes.Transparent, BorderThickness = new(0),
-                VerticalAlignment = VerticalAlignment.Bottom,
-            };
-            open.Classes.Add("link");
-            _updateAvailable.Classes.Add("link");
-            open.Click += async (_, _) =>
-            {
-                var path = _host.LastScreenshotOutput is not null ? _host.LatestOutputPath : LastPath;
-                var configuredDirectory = Settings.OutputDirectory;
-                open.IsEnabled = false;
-                try
-                {
-                    await Task.Run(() =>
-                    {
-                        var directory = string.IsNullOrWhiteSpace(path)
-                            ? configuredDirectory
-                            : Path.GetDirectoryName(Path.GetFullPath(path))!;
-                        PlatformShell.OpenDirectory(directory);
-                    });
-                }
-                catch (Exception ex)
-                {
-                    _host.SetStatus(ex.Message);
-                }
-                finally
-                {
-                    open.IsEnabled = true;
-                }
-            };
-            Grid.SetColumn(_updateAvailable, 1);
-            footer.Children.Add(_updateAvailable);
-            Grid.SetColumn(open, 2);
-            footer.Children.Add(open);
-            Grid.SetRow(footer, 3);
-            content.Children.Add(footer);
             root.Children.Add(content);
             Content = root;
             _scale.Bind(ToolTip.TipProperty, LiveText.Resource("ScaleHint"));
             _fps.Bind(ToolTip.TipProperty, LiveText.Resource("FrameRateHint"));
             ToolTip.SetTip(_select, _regionText.Text);
             Closed += (_, _) => DisposeBackground();
-            return;
-
-            void FitActionButtons()
-            {
-                var required = editAnimation.Bounds.Width + editAnimation.Margin.Left + editAnimation.Margin.Right +
-                               _configure.Bounds.Width + _configure.Margin.Left + _configure.Margin.Right +
-                               content.Margin.Left + content.Margin.Right +
-                               area.ColumnDefinitions[0].Width.Value + stats.Margin.Left + stats.Margin.Right;
-                MinWidth = Math.Max(271, required);
-                if (Width < MinWidth) Width = MinWidth;
-            }
         }
 
         private static void StyleButton(Button button, double width)

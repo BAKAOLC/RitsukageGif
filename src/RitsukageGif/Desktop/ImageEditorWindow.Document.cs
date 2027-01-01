@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls;
 
 namespace RitsukageGif.Desktop
 {
@@ -34,7 +35,7 @@ namespace RitsukageGif.Desktop
 
                 var toolbar = new ScreenshotToolbar(session, bounds, 1, SelectionCommands.SnapshotBindings(),
                         ExecuteCommand, true)
-                    { IsDocked = true, Margin = new(6) };
+                    { IsDocked = true };
                 return new(image, hdr, session, canvas, surface, toolbar);
             }
             catch
@@ -58,6 +59,7 @@ namespace RitsukageGif.Desktop
             var previousSurface = _surface;
             var previousToolbar = _toolbar;
             _sourceBounds = new(0, 0, view.Image.Width, view.Image.Height);
+            UpdateImageDimensions();
             _sourcePng = view.Image.Hdr is null ? view.Image.Png : view.Image.SdrPng ?? view.Image.Png;
             _sourcePixels = view.Image.Pixels;
             _hdrSource = view.Hdr;
@@ -65,6 +67,7 @@ namespace RitsukageGif.Desktop
             _canvas = view.Canvas;
             _surface = view.Surface;
             _toolbar = view.Toolbar;
+            Grid.SetColumnSpan(_toolbar, 3);
             _retainDocumentPreview = _canvas.HasPreview;
             _imageLayer.Children.Clear();
             _imageLayer.Width = _sourceBounds.Width;

@@ -48,10 +48,8 @@ namespace RitsukageGif.Desktop
                 var inspected = 0;
                 for (var depth = 0; depth < 64; depth++)
                 {
-                    if (GetClientRect(parent, out var client) == 0) break;
-                    var origin = new NativeMethods.Point();
-                    if (ClientToScreen(parent, ref origin) == 0) break;
-                    clip = clip.Intersect(new(origin.X, origin.Y, client.Right, client.Bottom));
+                    if (!WindowLocator.TryGetClient(parent, out var client)) break;
+                    clip = clip.Intersect(client);
                     if (clip.IsEmpty || !clip.Contains(point)) break;
                     var found = false;
                     for (var child = NativeMethods.GetTopWindow(parent);
@@ -64,7 +62,8 @@ namespace RitsukageGif.Desktop
                         if (GetParent(child) != parent || NativeMethods.IsWindowVisible(child) == 0 ||
                             NativeMethods.GetWindowRect(child, out var bounds) == 0) continue;
                         var visible = clip.Intersect(bounds.Pixels);
-                        if (visible.IsEmpty || !visible.Contains(point)) continue;
+                        if (visible.IsEmpty || !visible.Contains(point) ||
+                            WindowLocator.IsFullyTransparentCandidate(child)) continue;
                         result = new(window, child, visible);
                         if (hierarchy is not null && hierarchy[^1].Bounds != visible) hierarchy.Add(result);
                         parent = child;
@@ -92,11 +91,5 @@ namespace RitsukageGif.Desktop
 
         [LibraryImport("user32.dll")]
         private static partial uint GetWindowThreadProcessId(nint window, out uint process);
-
-        [LibraryImport("user32.dll")]
-        private static partial int GetClientRect(nint window, out NativeMethods.Rect rect);
-
-        [LibraryImport("user32.dll")]
-        private static partial int ClientToScreen(nint window, ref NativeMethods.Point point);
     }
 }

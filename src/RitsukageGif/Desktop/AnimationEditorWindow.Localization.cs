@@ -49,5 +49,13 @@ namespace RitsukageGif.Desktop
             _statusArguments = [];
             _status.Text = message;
         }
+
+        private void SetOverview()
+        {
+            if (_document is null) return;
+            _statusKey = null;
+            _statusArguments = [];
+            _status.Text = $"{_document.Width} × {_document.Height}  ·  {TimeLabel(_duration)}";
+        }
     }
 }

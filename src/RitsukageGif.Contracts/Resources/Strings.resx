@@ -293,7 +293,7 @@
   <data name="PreviewHint" xml:space="preserve">
     <value>{0} × {1}
 {2}
-Drag to export; right-click to copy</value>
+Click to edit, drag to export, right-click to copy</value>
   </data>
   <data name="NoInputFrames" xml:space="preserve">
     <value>No frames.</value>
@@ -330,7 +330,7 @@ Drag to export; right-click to copy</value>
 Common: status | show | hide | exit | screenshot [screen|window] | select [x y width height] | start | stop | cancel
 Scripts: script file PATH | script eval TEXT | script stdin; options: --arg KEY=VALUE, --preset NAME, --id OPERATION_ID
 Actions and settings: actions list | actions run kind KIND | settings open | settings get [POINTER] | settings set POINTER JSON
-Editors and logs: editor [PATH] | animation-editor [FILE] | video-recorder | logs open
+Editors and logs: editor [PATH] | animation-editor [FILE] | quick-recorder | video-recorder | logs open
 Silent startup: --silent; version: --version
 Full command, preset, input channel and debugging reference: https://github.com/BAKAOLC/RitsukageGif/blob/HEAD/docs/cli-reference.md</value>
   </data>
@@ -1785,6 +1785,7 @@ X {0}, Y {1}</value>
   <data name="MouseGestureWheelRight" xml:space="preserve">
     <value>Wheel right</value>
   </data>
+  <data name="VideoDecoderUnavailable" xml:space="preserve"><value>No supported video decoder was found</value></data>
   <data name="VideoEncoderUnavailable" xml:space="preserve">
     <value>No supported video encoder was found</value>
   </data>
@@ -2128,7 +2129,7 @@ X {0}, Y {1}</value>
   <data name="SettingsTransferInvalid" xml:space="preserve"><value>Invalid settings</value></data>
   <data name="SettingsTransferTooLarge" xml:space="preserve"><value>Settings files must not exceed 4 MiB</value></data>
   <data name="SettingsTransferLocalFileRequired" xml:space="preserve"><value>Choose a local file</value></data>
-  <data name="VideoHdrOutputUnavailable" xml:space="preserve"><value>This FFmpeg does not support 10-bit HDR encoding for this format.</value></data>
+  <data name="VideoHdrOutputUnavailable" xml:space="preserve"><value>No available encoder supports 10-bit HDR for this format.</value></data>
   <data name="TrayScreenshotCopy" xml:space="preserve"><value>Capture and copy</value></data>
   <data name="TrayPinClipboard" xml:space="preserve"><value>Pin image</value></data>
   <data name="PinnedImageRestoreClosed" xml:space="preserve"><value>Restore last closed image</value></data>
@@ -5159,4 +5160,114 @@ screenshot</value>
   <data name="DpiOutputVideoRecording" xml:space="preserve"><value>Video recording</value></data>
   <data name="DpiOutputHelp" xml:space="preserve"><value>Logical pixels halve the width and height at 200% display scaling. Other output size settings still apply.</value></data>
   <data name="DpiOutputClipboardHelp" xml:space="preserve"><value>A specific choice overrides the clipboard's high-DPI target. Use default keeps any clipboard target you set.</value></data>
+  <data name="DashboardTitle" xml:space="preserve"><value>RitsukageGif · Dashboard</value></data>
+  <data name="DashboardQuickRecorder" xml:space="preserve"><value>Quick Recorder</value></data>
+  <data name="DashboardTools" xml:space="preserve"><value>Tools</value></data>
+  <data name="DashboardImage" xml:space="preserve"><value>Image Editor</value></data>
+  <data name="DashboardAnimation" xml:space="preserve"><value>Animation Editor</value></data>
+  <data name="DashboardScript" xml:space="preserve"><value>Script Editor</value></data>
+  <data name="DashboardPins" xml:space="preserve"><value>Pinned Images</value></data>
+  <data name="DashboardOcr" xml:space="preserve"><value>Text recognition</value></data>
+  <data name="DashboardTranslation" xml:space="preserve"><value>Translate</value></data>
+  <data name="DashboardFile" xml:space="preserve"><value>Open file…</value></data>
+  <data name="DashboardSettings" xml:space="preserve"><value>Settings</value></data>
+  <data name="DashboardCapture" xml:space="preserve"><value>Capture</value></data>
+  <data name="DashboardDelay" xml:space="preserve"><value>Capture delay</value></data>
+  <data name="DashboardScreenshot" xml:space="preserve"><value>Screenshot</value></data>
+  <data name="DashboardMoreCaptures" xml:space="preserve"><value>More captures</value></data>
+  <data name="DashboardQuick" xml:space="preserve"><value>Quick Recorder</value></data>
+  <data name="DashboardVideo" xml:space="preserve"><value>Video Recorder</value></data>
+  <data name="DashboardRecent" xml:space="preserve"><value>Recent files</value></data>
+  <data name="DashboardRefresh" xml:space="preserve"><value>Refresh</value></data>
+  <data name="DashboardFolder" xml:space="preserve"><value>Open folder</value></data>
+  <data name="DashboardContainingFolder" xml:space="preserve"><value>Open containing folder  {0}</value></data>
+  <data name="DashboardEditAnimation" xml:space="preserve"><value>Edit  {0}</value></data>
+  <data name="DashboardHotkeys" xml:space="preserve"><value>Toggle global shortcuts</value></data>
+  <data name="DashboardEnabled" xml:space="preserve"><value>Shortcuts enabled</value></data>
+  <data name="DashboardPaused" xml:space="preserve"><value>Shortcuts paused</value></data>
+  <data name="DashboardNoRecent" xml:space="preserve"><value>No recent files</value></data>
+  <data name="DashboardMoreActions" xml:space="preserve"><value>More actions</value></data>
+  <data name="DashboardOpenDefault" xml:space="preserve"><value>Open with default app</value></data>
+  <data name="DashboardMedia" xml:space="preserve"><value>Media and presets</value></data>
+  <data name="DashboardImmediate" xml:space="preserve"><value>No delay</value></data>
+  <data name="DashboardSeconds" xml:space="preserve"><value>Delay {0} s</value></data>
+  <data name="DashboardCustom" xml:space="preserve"><value>Custom</value></data>
+  <data name="DashboardFullScreen" xml:space="preserve"><value>Quick save full screen</value></data>
+  <data name="DashboardLast" xml:space="preserve"><value>Last area  {0} × {1}</value></data>
+  <data name="DashboardSearch" xml:space="preserve"><value>Find a window…</value></data>
+  <data name="DashboardWindowContent" xml:space="preserve"><value>Windows</value></data>
+  <data name="DashboardNoWindows" xml:space="preserve"><value>No windows found</value></data>
+  <data name="RecordingCameraUnavailable" xml:space="preserve"><value>Camera unavailable. Check the connection and camera permissions.</value></data>
+  <data name="FfmpegOptional" xml:space="preserve"><value>FFmpeg unavailable. Using the built-in encoder.</value></data>
+  <data name="DashboardKindImage" xml:space="preserve"><value>Image</value></data>
+  <data name="DashboardKindAnimation" xml:space="preserve"><value>Animation</value></data>
+  <data name="DashboardKindVideo" xml:space="preserve"><value>Video</value></data>
+  <data name="DashboardKindDocument" xml:space="preserve"><value>Document</value></data>
+  <data name="DashboardActionImage" xml:space="preserve"><value>Edit image</value></data>
+  <data name="DashboardActionAnimation" xml:space="preserve"><value>Edit animation</value></data>
+  <data name="DashboardActionVideo" xml:space="preserve"><value>Preview video</value></data>
+  <data name="EditorToggleSidebar" xml:space="preserve"><value>Toggle sidebar</value></data>
+  <data name="EditorTogglePanel" xml:space="preserve"><value>Toggle panel</value></data>
+  <data name="EditorOpenEditors" xml:space="preserve"><value>Open editors</value></data>
+  <data name="EditorGoToLine" xml:space="preserve"><value>Go to line</value></data>
+  <data name="EditorQuickOpen" xml:space="preserve"><value>Quick open</value></data>
+  <data name="EditorNoProblems" xml:space="preserve"><value>No problems found</value></data>
+  <data name="EditorSelectPreset" xml:space="preserve"><value>Select preset</value></data>
+  <data name="EditorCloseOthers" xml:space="preserve"><value>Close other tabs</value></data>
+  <data name="EditorCloseAll" xml:space="preserve"><value>Close all tabs</value></data>
+  <data name="AnimationHome" xml:space="preserve"><value>Home</value></data>
+  <data name="AnimationEdit" xml:space="preserve"><value>Edit</value></data>
+  <data name="AnimationPlayback" xml:space="preserve"><value>Playback</value></data>
+  <data name="AnimationStatistics" xml:space="preserve"><value>Statistics</value></data>
+  <data name="AnimationCollapse" xml:space="preserve"><value>Collapse ribbon</value></data>
+  <data name="AnimationExpand" xml:space="preserve"><value>Expand ribbon</value></data>
+  <data name="AnimationReverse" xml:space="preserve"><value>Reverse</value></data>
+  <data name="AnimationDeleteBefore" xml:space="preserve"><value>Delete before</value></data>
+  <data name="AnimationDeleteAfter" xml:space="preserve"><value>Delete after</value></data>
+  <data name="AnimationGoTo" xml:space="preserve"><value>Go to frame</value></data>
+  <data name="AnimationGo" xml:space="preserve"><value>Go</value></data>
+  <data name="AnimationSelectionGroup" xml:space="preserve"><value>Selection</value></data>
+  <data name="AnimationPlayOptions" xml:space="preserve"><value>Playback options</value></data>
+  <data name="AnimationLoopPlayback" xml:space="preserve"><value>Loop playback</value></data>
+  <data name="AnimationPreviewSpeed" xml:space="preserve"><value>Playback speed</value></data>
+  <data name="AnimationDimensions" xml:space="preserve"><value>Dimensions</value></data>
+  <data name="AnimationDuration" xml:space="preserve"><value>Duration</value></data>
+  <data name="AnimationFrameCount" xml:space="preserve"><value>Frames</value></data>
+  <data name="AnimationSelectionDuration" xml:space="preserve"><value>Selection duration</value></data>
+  <data name="AnimationCurrentPosition" xml:space="preserve"><value>Position</value></data>
+  <data name="AnimationSelectedCount" xml:space="preserve"><value>Selected frames</value></data>
+  <data name="AnimationAverage" xml:space="preserve"><value>Average delay</value></data>
+  <data name="AnimationAdjustDelay" xml:space="preserve"><value>Offset delay</value></data>
+  <data name="AnimationScaleDelay" xml:space="preserve"><value>Scale delay</value></data>
+  <data name="AnimationDelayOffset" xml:space="preserve"><value>Offset (ms)</value></data>
+  <data name="AnimationDelayScale" xml:space="preserve"><value>Scale (%)</value></data>
+  <data name="AnimationApplyTiming" xml:space="preserve"><value>Apply to selection</value></data>
+  <data name="AnimationShortSelectAll" xml:space="preserve"><value>Select all</value></data>
+  <data name="AnimationShortTiming" xml:space="preserve"><value>Duration</value></data>
+  <data name="AnimationShortFit" xml:space="preserve"><value>Fit</value></data>
+  <data name="AnimationShortResize" xml:space="preserve"><value>Resize</value></data>
+  <data name="AnimationShortCrop" xml:space="preserve"><value>Crop</value></data>
+  <data name="AnimationShortImport" xml:space="preserve"><value>Import</value></data>
+  <data name="AnimationShortSelect" xml:space="preserve"><value>Select</value></data>
+  <data name="AnimationShortSelectArea" xml:space="preserve"><value>Region</value></data>
+  <data name="AnimationShortBlank" xml:space="preserve"><value>Blank frame</value></data>
+  <data name="AnimationSelectPrevious" xml:space="preserve"><value>Select to start</value></data>
+  <data name="AnimationSelectFollowing" xml:space="preserve"><value>Select to end</value></data>
+  <data name="AnimationClipGroup" xml:space="preserve"><value>Delete</value></data>
+  <data name="AnimationSmoothing" xml:space="preserve"><value>Skip late frames</value></data>
+  <data name="ImageEditorPaste" xml:space="preserve"><value>Open from clipboard</value></data>
+  <data name="ImageEditorNewImage" xml:space="preserve"><value>New image</value></data>
+  <data name="ImageEditorResize" xml:space="preserve"><value>Resize image</value></data>
+  <data name="ImageEditorObjects" xml:space="preserve"><value>Objects</value></data>
+  <data name="ImageEditorInspector" xml:space="preserve"><value>Image properties</value></data>
+  <data name="ImageEditorBackground" xml:space="preserve"><value>Background</value></data>
+  <data name="ImageEditorDrop" xml:space="preserve"><value>Drop an image here</value></data>
+  <data name="ListItemUnavailable" xml:space="preserve"><value>Unable to display this item</value></data>
+  <data name="AnimationOpenProgress" xml:space="preserve"><value>Opening animation… {0} frames decoded</value></data>
+  <data name="AnimationImportProgress" xml:space="preserve"><value>Importing… {0} frames decoded</value></data>
+  <data name="EditorOpening" xml:space="preserve"><value>Opening {0}…</value></data>
+  <data name="EditorAnalyzing" xml:space="preserve"><value>Analyzing script…</value></data>
+  <data name="EditorCheckSyntax" xml:space="preserve"><value>Check syntax</value></data>
+  <data name="ImageEditorReading" xml:space="preserve"><value>Reading image…</value></data>
+  <data name="ImageEditorDecoding" xml:space="preserve"><value>Decoding image…</value></data>
 </root>

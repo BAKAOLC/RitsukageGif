@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
-using Avalonia.Platform.Storage;
 
 namespace RitsukageGif.Desktop
 {
@@ -8,66 +7,49 @@ namespace RitsukageGif.Desktop
     {
         private readonly HashSet<ImageEditorWindow> _imageEditors = [];
         private Task _imageEditorCleanup = Task.CompletedTask;
-        private (PinnedImageContent Image, ScreenshotResult Source)? _pendingImageEdit;
+        private ScreenshotResult? _pendingImageEdit;
 
         private async Task ShowImageEditorAsync(string? path = null, CancellationToken token = default)
         {
-            if (IsClosing) return;
+            if (IsClosing || token.IsCancellationRequested) return;
+            var window = ShowImageEditor(null);
+            if (string.IsNullOrWhiteSpace(path)) return;
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _hostCancellation.Token);
-            token = lifetime.Token;
-            IReadOnlyList<IStorageFile> files = [];
-            try
-            {
-                if (string.IsNullOrWhiteSpace(path))
-                {
-                    files = await StoragePickerAwaiter.WaitAsync(_services.Context.StorageProvider.OpenFilePickerAsync(
-                        new()
-                        {
-                            Title = UiText.Get("ImageEditorTitle"), AllowMultiple = false,
-                            FileTypeFilter = [FilePickerFileTypes.ImageAll],
-                        }), token);
-                    path = files.Count == 0 ? null : files[0].TryGetLocalPath();
-                    if (path is null) return;
-                }
-
-                using var resource = await MediaResource.OpenAsync(path, token);
-                if (new FileInfo(resource.Path).Length > PinnedImageContent.MaximumEncodedBytes)
-                    throw new InvalidDataException(UiText.Get("RecordingTooLarge"));
-                var bytes = await File.ReadAllBytesAsync(resource.Path, token);
-                var image = await Task.Run(() => PinnedImageContent.Decode(bytes, token), token);
-                token.ThrowIfCancellationRequested();
-                ShowImageEditor(image, null);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-            }
-            finally
-            {
-                StoragePickerAwaiter.DisposeFiles(files);
-            }
+            await window.OpenPathAsync(path, lifetime.Token);
         }
 
-        private async Task<bool> EditScreenshotAsync(ScreenshotResult result, CancellationToken token)
+        private Task<bool> EditScreenshotAsync(ScreenshotResult result, CancellationToken token)
         {
-            var image = await Task.Run(() => PinnedImageContent.Decode(result.Png, token), token);
             token.ThrowIfCancellationRequested();
-            _pendingImageEdit = (image, result);
-            return true;
+            _pendingImageEdit = result;
+            return Task.FromResult(true);
         }
 
         private void ShowPendingImageEditor()
         {
             var pending = _pendingImageEdit;
             _pendingImageEdit = null;
-            if (!IsClosing && pending is { } document) ShowImageEditor(document.Image, document.Source);
+            if (!IsClosing && pending is not null)
+                _ = ShowImageEditor(null).OpenScreenshotAsync(pending, _hostCancellation.Token);
         }
 
-        private void ShowImageEditor(PinnedImageContent image, ScreenshotResult? source)
+        private async Task<byte[]> PasteImageEditorAsync(CancellationToken token)
         {
-            if (IsClosing) return;
-            var window = new ImageEditorWindow(image, source, Settings.Annotation,
+            return await ((IClipboardAutomationService)this).ReadImageAsync(token)
+                   ?? throw new InvalidOperationException(UiText.Get("GlobalActionClipboardEmpty"));
+        }
+
+        private ImageEditorWindow ShowImageEditor(PinnedImageContent? image, string? path = null)
+        {
+            var window = new ImageEditorWindow(image, Settings.Annotation,
                 SelectionCommands.SnapshotBindings(), OutputScreenshotAsync)
             {
+                SourceName = path,
+                NewImageRequested = (newImage, newPath) =>
+                {
+                    if (!IsClosing) ShowImageEditor(newImage, newPath);
+                },
+                PasteImageRequested = PasteImageEditorAsync,
                 PreferencesProvider = () => Settings.Annotation,
                 PreferencesChanged = PersistAnnotationPreferences,
                 TopmostChanged = PersistImageEditorTopmost,
@@ -78,7 +60,7 @@ namespace RitsukageGif.Desktop
                 DetectEditorPrivacyAsync(window, window.SourceFrame, request, token);
             window.ConnectServices();
             window.ApplyTopmostPreference(Settings.ImageEditorTopmost);
-            if (View is { } main) window.Icon = main.Icon;
+            if ((Dashboard?.Icon ?? View?.Icon) is { } icon) window.Icon = icon;
             _imageEditors.Add(window);
             window.Closed += (_, _) =>
             {
@@ -89,6 +71,7 @@ namespace RitsukageGif.Desktop
                     : Task.WhenAll(_imageEditorCleanup, cleanup);
             };
             WindowActivation.Show(window);
+            return window;
         }
 
         private void PersistImageEditorTopmost(bool topmost)
@@ -99,11 +82,11 @@ namespace RitsukageGif.Desktop
             Notify();
         }
 
-        private async Task RecognizeEditorImageAsync(Window owner, byte[] png, RecognitionMode mode, bool _,
+        private async Task RecognizeEditorImageAsync(Window owner, byte[] png, RecognitionMode mode, bool copy,
             CancellationToken token)
         {
             var preferences = Settings.Recognition.Normalize();
-            if (mode == RecognitionMode.Text && !preferences.ShowDialogOnRecognition)
+            if (mode == RecognitionMode.Text && (copy || !preferences.ShowDialogOnRecognition))
             {
                 var recognition = await RecognitionOutput.RecognizeAsync(png, preferences,
                     _pinnedImages.TextRecognitionService, token);

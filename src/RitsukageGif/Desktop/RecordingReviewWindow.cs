@@ -179,12 +179,12 @@ namespace RitsukageGif.Desktop
         }
 
         internal static async Task<RecordingReviewResult> ShowAsync(Window owner, RecordingReviewDocument document,
-            CancellationToken token)
+            CancellationToken token, RecordingReviewSource? openedSource = null)
 
         {
             token.ThrowIfCancellationRequested();
 
-            var window = new RecordingReviewWindow(owner, document, token);
+            var window = new RecordingReviewWindow(owner, document, token) { _source = openedSource };
 
             await using var registration = token.Register(() => Dispatcher.UIThread.Post(window.Close));
 
@@ -208,7 +208,7 @@ namespace RitsukageGif.Desktop
 
                 if (window._audio is not null) await window._audio.DisposeAsync();
 
-                if (window._source is not null) await window._source.DisposeAsync();
+                if (openedSource is null && window._source is not null) await window._source.DisposeAsync();
 
                 window._trace?.Dispose();
                 window._hdrPreview.Dispose();
@@ -230,21 +230,25 @@ namespace RitsukageGif.Desktop
             try
 
             {
-                _source = _document.Colors == OutputColorMode.Both
+                _source ??= _document.Colors == OutputColorMode.Both
                     ? await RecordingReviewPairedSource.OpenAsync(_document, ViewportPixels(), _lifetime.Token)
                     : await RecordingReviewSource.OpenAsync(_document.Paths[0], _document.Video, ViewportPixels(),
                         _lifetime.Token);
 
                 _lifetime.Token.ThrowIfCancellationRequested();
 
-                if (_source.HasAudio)
-
+                if (_source.NativeAudioTracks > 0)
+                {
+                    _audio = RecordingAudioPreview.OpenNative(_document.Paths[0],
+                        _document.RecordedDuration.TotalSeconds, _source.NativeAudioTracks, _document.AudioTracks);
+                }
+                else if (_source.HasAudio)
                 {
                     var executable = FfmpegEncoder.FindExecutable() ??
                                      throw new IOException(UiText.Get("FfmpegMissing"));
 
-                    _audio = await RecordingAudioPreview.OpenAsync(executable, _document.Paths[0],
-                        _document.RecordedDuration.TotalSeconds, _lifetime.Token);
+                    _audio = new(executable, _document.Paths[0], _document.RecordedDuration.TotalSeconds,
+                        _source.AudioTracks);
                 }
 
                 _trace = RecordingInputTraceDocument.TryOpenForMedia(_document.Paths[0]);

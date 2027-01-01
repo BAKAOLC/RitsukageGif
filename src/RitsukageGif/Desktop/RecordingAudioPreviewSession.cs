@@ -11,6 +11,7 @@ namespace RitsukageGif.Desktop
         private const int SampleRate = 48000;
         private readonly byte[] _buffer = new byte[SampleRate * FrameBytes / 2];
         private readonly ma_device_data_proc _callback;
+        private readonly IReadOnlyList<RecordingAudioTrackMix> _mix;
         private readonly double _origin;
         private readonly double _rate;
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -18,17 +19,16 @@ namespace RitsukageGif.Desktop
         private bool _buffering = true;
         private long _read;
         private long _written;
-        private readonly IReadOnlyList<RecordingAudioTrackMix> _mix;
 
-        internal RecordingAudioPreviewSession(string executable, string path, double position, double rate,
-            IReadOnlyList<RecordingAudioTrackMix> mix, CancellationToken token)
+        internal RecordingAudioPreviewSession(string? executable, string path, double position, double rate,
+            IReadOnlyList<RecordingAudioTrackMix> mix, double duration, CancellationToken token)
         {
             _origin = position;
             _rate = rate;
             _mix = mix;
             _callback = Receive;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            Completion = Task.Run(() => RunAsync(executable, path), CancellationToken.None);
+            Completion = Task.Run(() => RunAsync(executable, path, duration), CancellationToken.None);
         }
 
         internal Task Ready => _ready.Task;
@@ -44,7 +44,7 @@ namespace RitsukageGif.Desktop
             _stop.Dispose();
         }
 
-        private async Task RunAsync(string executable, string path)
+        private async Task RunAsync(string? executable, string path, double duration)
         {
             var device = default(ma_device_ptr);
             var initialized = false;
@@ -63,16 +63,10 @@ namespace RitsukageGif.Desktop
                 config.SetDataCallback(_callback);
                 Check(MiniAudioNative.ma_device_init(default, ref config, device));
                 initialized = true;
-                using var process = new Process();
-                process.StartInfo = RecordingAudioPreview.StartInfo(executable);
-                foreach (var argument in Arguments(path)) process.StartInfo.ArgumentList.Add(argument);
-                token.ThrowIfCancellationRequested();
-                process.Start();
-                // ReSharper disable once AccessToDisposedClosure
-                await using var registration = token.Register(() => RecordingAudioPreview.Kill(process));
                 using var decodeStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var errors = RecordingAudioPreview.ReadErrorsAsync(process.StandardError, CancellationToken.None);
-                var producer = ProduceAsync(process.StandardOutput.BaseStream, decodeStop.Token);
+                var producer = executable is null
+                    ? DecodeNativeAsync(path, duration, decodeStop.Token)
+                    : DecodeExternalAsync(executable, path, decodeStop.Token);
                 try
                 {
                     // Prefill one tenth of a second without retaining PCM for the entire recording.
@@ -82,9 +76,6 @@ namespace RitsukageGif.Desktop
                     Check(MiniAudioNative.ma_device_start(device));
                     _ready.TrySetResult();
                     await producer.ConfigureAwait(false);
-                    await process.WaitForExitAsync(token).ConfigureAwait(false);
-                    var detail = await errors.ConfigureAwait(false);
-                    if (process.ExitCode != 0) throw new IOException($"Audio decoder failed: {detail}");
                     if (Volatile.Read(ref _written) % FrameBytes != 0)
                         throw new InvalidDataException("Audio decoder returned an incomplete PCM frame.");
                     while (Volatile.Read(ref _read) < Volatile.Read(ref _written))
@@ -94,10 +85,6 @@ namespace RitsukageGif.Desktop
                 finally
                 {
                     await decodeStop.CancelAsync().ConfigureAwait(false);
-                    RecordingAudioPreview.Kill(process);
-                    await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-                    // Closing the pipe also interrupts a pending read after a native output failure.
-                    await process.StandardOutput.BaseStream.DisposeAsync().ConfigureAwait(false);
                     try
                     {
                         await producer.ConfigureAwait(false);
@@ -106,8 +93,6 @@ namespace RitsukageGif.Desktop
                     {
                         // The initiating operation reports the failure after native teardown.
                     }
-
-                    await errors.ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -132,6 +117,39 @@ namespace RitsukageGif.Desktop
                 GC.KeepAlive(_callback);
                 if (failure is not null) _ready.TrySetException(failure);
                 else _ready.TrySetCanceled(token.IsCancellationRequested ? token : new(true));
+            }
+        }
+
+        private async Task DecodeNativeAsync(string path, double duration, CancellationToken token)
+        {
+            await Task.Yield();
+            token.ThrowIfCancellationRequested();
+            using var source = new NativeReviewAudio(path, _origin, duration, _rate, _mix.Count, _mix);
+            await ProduceAsync(null, source, token).ConfigureAwait(false);
+        }
+
+        private async Task DecodeExternalAsync(string executable, string path, CancellationToken token)
+        {
+            using var process = new Process();
+            process.StartInfo = RecordingAudioPreview.StartInfo(executable);
+            foreach (var argument in Arguments(path)) process.StartInfo.ArgumentList.Add(argument);
+            token.ThrowIfCancellationRequested();
+            process.Start();
+            await using var registration = token.Register(static state => RecordingAudioPreview.Kill((Process)state!),
+                process);
+            var errors = RecordingAudioPreview.ReadErrorsAsync(process.StandardError, CancellationToken.None);
+            try
+            {
+                await ProduceAsync(process.StandardOutput.BaseStream, null, token).ConfigureAwait(false);
+                await process.WaitForExitAsync(token).ConfigureAwait(false);
+                var detail = await errors.ConfigureAwait(false);
+                if (process.ExitCode != 0) throw new IOException($"Audio decoder failed: {detail}");
+            }
+            finally
+            {
+                RecordingAudioPreview.Kill(process);
+                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                await errors.ConfigureAwait(false);
             }
         }
 
@@ -160,7 +178,7 @@ namespace RitsukageGif.Desktop
             ];
         }
 
-        private async Task ProduceAsync(Stream stream, CancellationToken token)
+        private async Task ProduceAsync(Stream? stream, NativeReviewAudio? source, CancellationToken token)
         {
             while (true)
             {
@@ -175,7 +193,9 @@ namespace RitsukageGif.Desktop
 
                 var offset = (int)(written % _buffer.Length);
                 var length = Math.Min(free, _buffer.Length - offset);
-                var count = await stream.ReadAsync(_buffer.AsMemory(offset, length), token).ConfigureAwait(false);
+                var count = source is null
+                    ? await stream!.ReadAsync(_buffer.AsMemory(offset, length), token).ConfigureAwait(false)
+                    : source.Read(MemoryMarshal.Cast<byte, float>(_buffer.AsSpan(offset, length))) * sizeof(float);
                 if (count == 0) return;
                 Volatile.Write(ref _written, written + count);
             }

@@ -18,6 +18,7 @@ namespace RitsukageGif.Desktop
             _dimBrush = new SolidColorBrush(Color.FromUInt32(preferences.SelectionMaskColor));
             _selectionBrush =
                 new SolidColorBrush(Color.FromUInt32(preferences.EffectiveSelectionBorderColor));
+            _snapPreviewBrush = new SolidColorBrush(Color.FromUInt32(preferences.AccentColor));
             UpdateSelectionPens(new SolidColorBrush(Color.FromUInt32(preferences.LockedWindowColor)));
             if (!preferences.AnimateSelection)
             {

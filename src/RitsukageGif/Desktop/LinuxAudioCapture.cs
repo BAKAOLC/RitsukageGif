@@ -6,13 +6,14 @@ namespace RitsukageGif.Desktop
     {
         public static IAudioCaptureSource Create(bool systemAudio, string? deviceId, CancellationToken token)
         {
-            var executable = FfmpegEncoder.FindExecutable() ??
-                             throw new FfmpegDependencyException(UiText.Get("FfmpegMissing"));
             var devices = EnumerateDevices(systemAudio, token);
             var device = string.IsNullOrEmpty(deviceId)
                 ? devices.FirstOrDefault(candidate => candidate.IsDefault)
                 : devices.FirstOrDefault(candidate => candidate.Id == deviceId);
             if (device is null || !device.Available) throw new IOException(UiText.Get("VideoAudioDeviceMissing"));
+            if (PulseAudio.Available) return new Source(device.Id);
+            var executable = FfmpegEncoder.FindExecutable() ??
+                             throw new FfmpegDependencyException(UiText.Get("FfmpegMissing"));
             return new ProcessAudioCapture(ProcessAudioCapture.StartInfo(executable,
             [
                 "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", device.Id,
@@ -23,6 +24,7 @@ namespace RitsukageGif.Desktop
         public static IReadOnlyList<AudioCaptureDevice> EnumerateDevices(bool systemAudio,
             CancellationToken token = default)
         {
+            if (PulseAudio.Available) return PulseAudio.Enumerate(systemAudio, token);
             var defaultName = ProcessAudioCapture.Query("pactl", token, false,
                 systemAudio ? "get-default-sink" : "get-default-source").Trim();
             var sources = ProcessAudioCapture.Query("pactl", token, false, "--format=json", "list", "sources");
@@ -59,6 +61,47 @@ namespace RitsukageGif.Desktop
             }
 
             return devices;
+        }
+
+        private sealed class Source(string device) : IAudioCaptureSource
+        {
+            private readonly Lock _lifetime = new();
+            private readonly CancellationTokenSource _stop = new();
+            private bool _disposed;
+            private bool _running;
+
+            public AudioCaptureFormat Format { get; } = new(48000, 2, 32, true);
+
+            public void Dispose()
+            {
+                lock (_lifetime)
+                {
+                    if (_disposed) return;
+                    _disposed = true;
+                    _stop.Cancel();
+                    _stop.Dispose();
+                }
+            }
+
+            public async Task RunAsync(Func<ReadOnlyMemory<byte>, CancellationToken, ValueTask> consume,
+                CancellationToken token)
+            {
+                CancellationTokenSource capture;
+                lock (_lifetime)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    if (_running) throw new InvalidOperationException("Audio capture already started.");
+                    _running = true;
+                    capture = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
+                }
+
+                using (capture)
+                {
+                    var stop = capture.Token;
+                    await Task.Factory.StartNew(() => PulseAudio.Capture(device, consume, stop), stop,
+                        TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+                }
+            }
         }
     }
 }

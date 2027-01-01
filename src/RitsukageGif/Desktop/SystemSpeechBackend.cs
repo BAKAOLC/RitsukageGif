@@ -10,6 +10,9 @@ namespace RitsukageGif.Desktop
         {
             if (OperatingSystem.IsWindows())
                 return await Task.Run(WindowsSpeechSynthesis.GetCapabilities, token).ConfigureAwait(false);
+            if (OperatingSystem.IsLinux() &&
+                await Task.Run(LinuxEspeak.Voices, token).ConfigureAwait(false) is { Count: > 0 } installed)
+                return Capabilities(installed);
             var engine = FindEngine();
             if (engine is null)
                 return new(false, [],
@@ -56,6 +59,11 @@ namespace RitsukageGif.Desktop
                         Detail: "System speech does not support WAVE output.");
             }
 
+            return Capabilities(voices);
+        }
+
+        private static SpeechCapabilities Capabilities(List<SpeechVoice> voices)
+        {
             var preferred = voices.FirstOrDefault(voice =>
                                 voice.Language.Equals(CultureInfo.CurrentCulture.Name,
                                     StringComparison.OrdinalIgnoreCase)) ??
@@ -73,6 +81,9 @@ namespace RitsukageGif.Desktop
                 return;
             }
 
+            if (OperatingSystem.IsLinux() &&
+                await Task.Run(() => LinuxEspeak.TrySynthesize(text, voice.Id, path, token), token)
+                    .ConfigureAwait(false)) return;
             var engine = FindEngine() ??
                          throw new InvalidOperationException("The system speech engine is unavailable.");
             var input = path + ".txt";

@@ -293,7 +293,7 @@
   <data name="PreviewHint" xml:space="preserve">
     <value>{0} × {1}
 {2}
-左键拖出，右键复制</value>
+单击编辑，拖出文件，右键复制</value>
   </data>
   <data name="NoInputFrames" xml:space="preserve">
     <value>No frames.</value>
@@ -330,7 +330,7 @@
 常用：status | show | hide | exit | screenshot [screen|window] | select [x y width height] | start | stop | cancel
 脚本：script file 路径 | script eval 文本 | script stdin；可加 --arg 参数=值、--preset 名称、--id 操作标识
 动作与设置：actions list | actions run kind 类型 | settings open | settings get [路径] | settings set 路径 JSON
-编辑器与诊断：editor [路径] | animation-editor [文件] | video-recorder | logs open
+编辑器与诊断：editor [路径] | animation-editor [文件] | quick-recorder | video-recorder | logs open
 静默启动：--silent；版本：--version
 完整指令、预设、输入通道及调试：https://github.com/BAKAOLC/RitsukageGif/blob/HEAD/docs/cli-reference.md</value>
   </data>
@@ -1785,6 +1785,7 @@ X {0}, Y {1}</value>
   <data name="MouseGestureWheelRight" xml:space="preserve">
     <value>滚轮向右</value>
   </data>
+  <data name="VideoDecoderUnavailable" xml:space="preserve"><value>未找到可用的视频解码器</value></data>
   <data name="VideoEncoderUnavailable" xml:space="preserve">
     <value>未找到可用的视频编码器</value>
   </data>
@@ -2128,7 +2129,7 @@ X {0}, Y {1}</value>
   <data name="SettingsTransferInvalid" xml:space="preserve"><value>配置无效</value></data>
   <data name="SettingsTransferTooLarge" xml:space="preserve"><value>配置文件不能超过 4 MiB</value></data>
   <data name="SettingsTransferLocalFileRequired" xml:space="preserve"><value>请选择本地文件</value></data>
-  <data name="VideoHdrOutputUnavailable" xml:space="preserve"><value>当前 FFmpeg 不支持此格式的 10 位 HDR 编码。</value></data>
+  <data name="VideoHdrOutputUnavailable" xml:space="preserve"><value>当前可用的编码器不支持此格式的 10 位 HDR 编码。</value></data>
   <data name="TrayScreenshotCopy" xml:space="preserve"><value>截图并复制</value></data>
   <data name="TrayPinClipboard" xml:space="preserve"><value>贴图</value></data>
   <data name="PinnedImageRestoreClosed" xml:space="preserve"><value>恢复上次关闭的贴图</value></data>
@@ -5155,4 +5156,114 @@ X {0}, Y {1}</value>
   <data name="DpiOutputVideoRecording" xml:space="preserve"><value>视频录制</value></data>
   <data name="DpiOutputHelp" xml:space="preserve"><value>显示缩放为 200% 时，逻辑像素会将宽度和高度减半。其他输出尺寸设置仍然生效。</value></data>
   <data name="DpiOutputClipboardHelp" xml:space="preserve"><value>单独选择原始像素或逻辑像素时，以这里的设置为准。跟随默认时，保留已设置的剪贴板高 DPI 目标。</value></data>
+  <data name="DashboardTitle" xml:space="preserve"><value>RitsukageGif · 控制台</value></data>
+  <data name="DashboardQuickRecorder" xml:space="preserve"><value>快速录制器</value></data>
+  <data name="DashboardTools" xml:space="preserve"><value>工具箱</value></data>
+  <data name="DashboardImage" xml:space="preserve"><value>图像编辑器</value></data>
+  <data name="DashboardAnimation" xml:space="preserve"><value>动图编辑器</value></data>
+  <data name="DashboardScript" xml:space="preserve"><value>脚本编辑器</value></data>
+  <data name="DashboardPins" xml:space="preserve"><value>贴图管理</value></data>
+  <data name="DashboardOcr" xml:space="preserve"><value>文字识别</value></data>
+  <data name="DashboardTranslation" xml:space="preserve"><value>翻译工具</value></data>
+  <data name="DashboardFile" xml:space="preserve"><value>打开文件…</value></data>
+  <data name="DashboardSettings" xml:space="preserve"><value>设置</value></data>
+  <data name="DashboardCapture" xml:space="preserve"><value>捕获</value></data>
+  <data name="DashboardDelay" xml:space="preserve"><value>延时截图</value></data>
+  <data name="DashboardScreenshot" xml:space="preserve"><value>截图</value></data>
+  <data name="DashboardMoreCaptures" xml:space="preserve"><value>更多截图</value></data>
+  <data name="DashboardQuick" xml:space="preserve"><value>快速录制</value></data>
+  <data name="DashboardVideo" xml:space="preserve"><value>视频录制</value></data>
+  <data name="DashboardRecent" xml:space="preserve"><value>最近输出</value></data>
+  <data name="DashboardRefresh" xml:space="preserve"><value>刷新</value></data>
+  <data name="DashboardFolder" xml:space="preserve"><value>打开文件夹</value></data>
+  <data name="DashboardContainingFolder" xml:space="preserve"><value>打开所在文件夹  {0}</value></data>
+  <data name="DashboardEditAnimation" xml:space="preserve"><value>编辑  {0}</value></data>
+  <data name="DashboardHotkeys" xml:space="preserve"><value>切换全局快捷键</value></data>
+  <data name="DashboardEnabled" xml:space="preserve"><value>快捷键已启用</value></data>
+  <data name="DashboardPaused" xml:space="preserve"><value>快捷键已暂停</value></data>
+  <data name="DashboardNoRecent" xml:space="preserve"><value>暂无输出</value></data>
+  <data name="DashboardMoreActions" xml:space="preserve"><value>更多操作</value></data>
+  <data name="DashboardOpenDefault" xml:space="preserve"><value>用系统应用打开</value></data>
+  <data name="DashboardMedia" xml:space="preserve"><value>媒体和预设</value></data>
+  <data name="DashboardImmediate" xml:space="preserve"><value>无延时</value></data>
+  <data name="DashboardSeconds" xml:space="preserve"><value>延时 {0} 秒</value></data>
+  <data name="DashboardCustom" xml:space="preserve"><value>自定义</value></data>
+  <data name="DashboardFullScreen" xml:space="preserve"><value>全屏快速保存</value></data>
+  <data name="DashboardLast" xml:space="preserve"><value>上次区域  {0} × {1}</value></data>
+  <data name="DashboardSearch" xml:space="preserve"><value>搜索窗口…</value></data>
+  <data name="DashboardWindowContent" xml:space="preserve"><value>窗口内容</value></data>
+  <data name="DashboardNoWindows" xml:space="preserve"><value>没有可用窗口</value></data>
+  <data name="RecordingCameraUnavailable" xml:space="preserve"><value>摄像头不可用，请检查设备连接和相机权限。</value></data>
+  <data name="FfmpegOptional" xml:space="preserve"><value>未检测到 FFmpeg，使用内置编码器</value></data>
+  <data name="DashboardKindImage" xml:space="preserve"><value>图片</value></data>
+  <data name="DashboardKindAnimation" xml:space="preserve"><value>动图</value></data>
+  <data name="DashboardKindVideo" xml:space="preserve"><value>视频</value></data>
+  <data name="DashboardKindDocument" xml:space="preserve"><value>文档</value></data>
+  <data name="DashboardActionImage" xml:space="preserve"><value>编辑图像</value></data>
+  <data name="DashboardActionAnimation" xml:space="preserve"><value>编辑动图</value></data>
+  <data name="DashboardActionVideo" xml:space="preserve"><value>预览视频</value></data>
+  <data name="EditorToggleSidebar" xml:space="preserve"><value>切换侧栏</value></data>
+  <data name="EditorTogglePanel" xml:space="preserve"><value>切换底部面板</value></data>
+  <data name="EditorOpenEditors" xml:space="preserve"><value>打开的编辑器</value></data>
+  <data name="EditorGoToLine" xml:space="preserve"><value>转到行</value></data>
+  <data name="EditorQuickOpen" xml:space="preserve"><value>快速打开</value></data>
+  <data name="EditorNoProblems" xml:space="preserve"><value>没有发现问题</value></data>
+  <data name="EditorSelectPreset" xml:space="preserve"><value>选择预设</value></data>
+  <data name="EditorCloseOthers" xml:space="preserve"><value>关闭其他标签页</value></data>
+  <data name="EditorCloseAll" xml:space="preserve"><value>关闭所有标签页</value></data>
+  <data name="AnimationHome" xml:space="preserve"><value>主页</value></data>
+  <data name="AnimationEdit" xml:space="preserve"><value>编辑</value></data>
+  <data name="AnimationPlayback" xml:space="preserve"><value>播放</value></data>
+  <data name="AnimationStatistics" xml:space="preserve"><value>统计</value></data>
+  <data name="AnimationCollapse" xml:space="preserve"><value>折叠功能区</value></data>
+  <data name="AnimationExpand" xml:space="preserve"><value>展开功能区</value></data>
+  <data name="AnimationReverse" xml:space="preserve"><value>倒序</value></data>
+  <data name="AnimationDeleteBefore" xml:space="preserve"><value>删除之前</value></data>
+  <data name="AnimationDeleteAfter" xml:space="preserve"><value>删除之后</value></data>
+  <data name="AnimationGoTo" xml:space="preserve"><value>跳转到帧</value></data>
+  <data name="AnimationGo" xml:space="preserve"><value>跳转</value></data>
+  <data name="AnimationSelectionGroup" xml:space="preserve"><value>选择</value></data>
+  <data name="AnimationPlayOptions" xml:space="preserve"><value>播放选项</value></data>
+  <data name="AnimationLoopPlayback" xml:space="preserve"><value>循环播放</value></data>
+  <data name="AnimationPreviewSpeed" xml:space="preserve"><value>播放速度</value></data>
+  <data name="AnimationDimensions" xml:space="preserve"><value>尺寸</value></data>
+  <data name="AnimationDuration" xml:space="preserve"><value>总时长</value></data>
+  <data name="AnimationFrameCount" xml:space="preserve"><value>总帧数</value></data>
+  <data name="AnimationSelectionDuration" xml:space="preserve"><value>选中时长</value></data>
+  <data name="AnimationCurrentPosition" xml:space="preserve"><value>当前位置</value></data>
+  <data name="AnimationSelectedCount" xml:space="preserve"><value>已选帧数</value></data>
+  <data name="AnimationAverage" xml:space="preserve"><value>平均时长</value></data>
+  <data name="AnimationAdjustDelay" xml:space="preserve"><value>增减时长</value></data>
+  <data name="AnimationScaleDelay" xml:space="preserve"><value>缩放时长</value></data>
+  <data name="AnimationDelayOffset" xml:space="preserve"><value>增减（毫秒）</value></data>
+  <data name="AnimationDelayScale" xml:space="preserve"><value>比例（%）</value></data>
+  <data name="AnimationApplyTiming" xml:space="preserve"><value>应用到所选帧</value></data>
+  <data name="AnimationShortSelectAll" xml:space="preserve"><value>全选</value></data>
+  <data name="AnimationShortTiming" xml:space="preserve"><value>帧时长</value></data>
+  <data name="AnimationShortFit" xml:space="preserve"><value>适应窗口</value></data>
+  <data name="AnimationShortResize" xml:space="preserve"><value>调整尺寸</value></data>
+  <data name="AnimationShortCrop" xml:space="preserve"><value>裁剪</value></data>
+  <data name="AnimationShortImport" xml:space="preserve"><value>导入帧</value></data>
+  <data name="AnimationShortSelect" xml:space="preserve"><value>选择</value></data>
+  <data name="AnimationShortSelectArea" xml:space="preserve"><value>选区</value></data>
+  <data name="AnimationShortBlank" xml:space="preserve"><value>空白帧</value></data>
+  <data name="AnimationSelectPrevious" xml:space="preserve"><value>选择到开头</value></data>
+  <data name="AnimationSelectFollowing" xml:space="preserve"><value>选择到末尾</value></data>
+  <data name="AnimationClipGroup" xml:space="preserve"><value>删除</value></data>
+  <data name="AnimationSmoothing" xml:space="preserve"><value>跳过延迟帧</value></data>
+  <data name="ImageEditorPaste" xml:space="preserve"><value>从剪贴板打开</value></data>
+  <data name="ImageEditorNewImage" xml:space="preserve"><value>新建图像</value></data>
+  <data name="ImageEditorResize" xml:space="preserve"><value>调整图像尺寸</value></data>
+  <data name="ImageEditorObjects" xml:space="preserve"><value>对象</value></data>
+  <data name="ImageEditorInspector" xml:space="preserve"><value>图像属性</value></data>
+  <data name="ImageEditorBackground" xml:space="preserve"><value>背景</value></data>
+  <data name="ImageEditorDrop" xml:space="preserve"><value>拖放图像到此处</value></data>
+  <data name="ListItemUnavailable" xml:space="preserve"><value>此项无法显示</value></data>
+  <data name="AnimationOpenProgress" xml:space="preserve"><value>正在打开动画，已解码 {0} 帧</value></data>
+  <data name="AnimationImportProgress" xml:space="preserve"><value>正在导入，已解码 {0} 帧</value></data>
+  <data name="EditorOpening" xml:space="preserve"><value>正在打开 {0}…</value></data>
+  <data name="EditorAnalyzing" xml:space="preserve"><value>正在分析脚本…</value></data>
+  <data name="EditorCheckSyntax" xml:space="preserve"><value>检查语法</value></data>
+  <data name="ImageEditorReading" xml:space="preserve"><value>正在读取图像…</value></data>
+  <data name="ImageEditorDecoding" xml:space="preserve"><value>正在解码图像…</value></data>
 </root>

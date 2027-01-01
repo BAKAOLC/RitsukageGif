@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 
 namespace RitsukageGif.Desktop
 {
@@ -7,16 +6,16 @@ namespace RitsukageGif.Desktop
     {
         private readonly SemaphoreSlim _access = new(1);
         private readonly double _duration;
-        private readonly string _executable;
+        private readonly string? _executable;
         private readonly string _path;
         private bool _disposed;
         private string? _failure;
+        private IReadOnlyList<RecordingAudioTrackMix> _mix;
         private double _position;
         private double _rate = 1;
         private RecordingAudioPreviewSession? _session;
-        private IReadOnlyList<RecordingAudioTrackMix> _mix;
 
-        private RecordingAudioPreview(string executable, string path, double duration,
+        internal RecordingAudioPreview(string? executable, string path, double duration,
             IReadOnlyList<RecordingAudioTrack> tracks)
         {
             _executable = executable;
@@ -53,62 +52,13 @@ namespace RitsukageGif.Desktop
             }
         }
 
-        public static async Task<RecordingAudioPreview> OpenAsync(string ffmpegPath, string path, double duration,
-            CancellationToken token = default)
+        internal static RecordingAudioPreview OpenNative(string path, double duration, int count,
+            IReadOnlyList<VideoAudioTrackKind> kinds)
         {
-            if (!double.IsFinite(duration) || duration <= 0)
-                throw new ArgumentOutOfRangeException(nameof(duration));
-            var probe = Path.Combine(Path.GetDirectoryName(ffmpegPath)!,
-                OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            using var process = new Process();
-            process.StartInfo = StartInfo(probe);
-            foreach (var argument in new[]
-                     {
-                         "-v", "error", "-select_streams", "a", "-show_entries",
-                         "stream=index:stream_tags=rg_source_kind", "-of", "json", path,
-                     })
-                process.StartInfo.ArgumentList.Add(argument);
-            process.Start();
-            // ReSharper disable once AccessToDisposedClosure
-            await using var registration = timeout.Token.Register(() => Kill(process));
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var errors = ReadErrorsAsync(process.StandardError, timeout.Token);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-                var detail = await errors.ConfigureAwait(false);
-                if (process.ExitCode != 0) throw new IOException($"Audio probe failed: {detail}");
-                using var document = JsonDocument.Parse(await output.ConfigureAwait(false));
-                var tracks = document.RootElement.GetProperty("streams").EnumerateArray().Select(stream =>
-                {
-                    var kind = stream.TryGetProperty("tags", out var tags)
-                        ? tags.EnumerateObject().FirstOrDefault(tag =>
-                            tag.Name.Equals("rg_source_kind", StringComparison.OrdinalIgnoreCase)).Value
-                        : default;
-                    var name = kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
-                    return new RecordingAudioTrack(stream.GetProperty("index").GetInt32(), name switch
-                    {
-                        "system-audio" => VideoAudioTrackKind.SystemAudio,
-                        "microphone" => VideoAudioTrackKind.Microphone,
-                        _ => VideoAudioTrackKind.Other,
-                    });
-                }).ToArray();
-                return new(ffmpegPath, path, duration, Array.AsReadOnly(tracks));
-            }
-            finally
-            {
-                Kill(process);
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-                try
-                {
-                    await Task.WhenAll(output, errors).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-                {
-                }
-            }
+            var tracks = new RecordingAudioTrack[count];
+            for (var i = 0; i < count; i++)
+                tracks[i] = new(i + 1, i < kinds.Count ? kinds[i] : VideoAudioTrackKind.Other);
+            return new(null, path, duration, tracks);
         }
 
         public async Task PlayAsync(double position, double rate, CancellationToken token = default)
@@ -124,7 +74,7 @@ namespace RitsukageGif.Desktop
                 _rate = rate;
                 _failure = null;
                 if (!HasAudio || _position >= _duration) return;
-                _session = new(_executable, _path, _position, rate, Mix, token);
+                _session = new(_executable, _path, _position, rate, Mix, _duration, token);
                 await _session.Ready.ConfigureAwait(false);
             }
             finally
@@ -157,7 +107,7 @@ namespace RitsukageGif.Desktop
                 await StopCoreAsync().ConfigureAwait(false);
                 _position = Math.Min(position, _duration);
                 if (!playing || !HasAudio || _position >= _duration) return;
-                _session = new(_executable, _path, _position, _rate, Mix, token);
+                _session = new(_executable, _path, _position, _rate, Mix, _duration, token);
                 await _session.Ready.ConfigureAwait(false);
             }
             finally
@@ -177,7 +127,7 @@ namespace RitsukageGif.Desktop
                 await StopCoreAsync().ConfigureAwait(false);
                 _rate = rate;
                 if (!playing || !HasAudio || _position >= _duration) return;
-                _session = new(_executable, _path, _position, rate, Mix, token);
+                _session = new(_executable, _path, _position, rate, Mix, _duration, token);
                 await _session.Ready.ConfigureAwait(false);
             }
             finally
@@ -204,7 +154,7 @@ namespace RitsukageGif.Desktop
                         : mix),
                 ]));
                 if (!playing || _position >= _duration) return;
-                _session = new(_executable, _path, _position, _rate, Mix, token);
+                _session = new(_executable, _path, _position, _rate, Mix, _duration, token);
                 await _session.Ready.ConfigureAwait(false);
             }
             finally

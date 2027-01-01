@@ -20,7 +20,7 @@ namespace RitsukageGif.Desktop
             }
 
             PortableTrayState.Gesture += PortableTrayGesture;
-            PortableTrayState.Changed += PortableTrayAvailabilityChanged;
+            PortableTrayState.Changed += RefreshTray;
             if (_trayInput is null && PortableTrayState.Current is null && _tray is { } tray)
                 tray.Clicked += (_, _) => _trayClicks.ProcessGesture(TrayMouseGesture.SingleClick, false);
         }
@@ -28,14 +28,6 @@ namespace RitsukageGif.Desktop
         private void PortableTrayGesture(TrayMouseGesture gesture)
         {
             _trayClicks?.ProcessGesture(gesture, PortableTrayState.Supports(TrayMouseGesture.DoubleClick));
-        }
-
-        private void PortableTrayAvailabilityChanged()
-        {
-            if (IsClosing) return;
-            RefreshTray();
-            if (!PortableTrayState.HostAvailable && View is { IsHiddenInTray: true } &&
-                !_desktop.Windows.Any(window => window.IsVisible)) ShowMainWindow();
         }
 
         private SystemTrayAction ResolveTrayGesture(TrayMouseGesture gesture)
@@ -72,7 +64,7 @@ namespace RitsukageGif.Desktop
         private void DisposeTrayInput()
         {
             PortableTrayState.Gesture -= PortableTrayGesture;
-            PortableTrayState.Changed -= PortableTrayAvailabilityChanged;
+            PortableTrayState.Changed -= RefreshTray;
             _trayInput?.Dispose();
             _trayInput = null;
             if (OperatingSystem.IsWindows())

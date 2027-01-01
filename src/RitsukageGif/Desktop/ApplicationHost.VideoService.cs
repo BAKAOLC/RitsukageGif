@@ -10,7 +10,8 @@ namespace RitsukageGif.Desktop
         async Task<VideoCaptureCapabilities> IVideoRecordingService.GetCapabilitiesAsync(CancellationToken token)
         {
             var capabilities = await VideoRecordingCapabilities.ProbeAsync(token);
-            return new(capabilities.Executable is not null, capabilities.Mp4, capabilities.WebM,
+            return new(capabilities.Executable is not null || capabilities.Mp4 || capabilities.WebM,
+                capabilities.Mp4, capabilities.WebM,
                 capabilities.Mp4Audio, capabilities.WebMAudio, AudioCaptureBackend.IsAvailable(capabilities),
                 [.. capabilities.AudioInputFormats.Order(StringComparer.Ordinal)], capabilities.Mp4Hdr,
                 capabilities.WebMHdr);

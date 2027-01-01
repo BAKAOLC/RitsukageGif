@@ -23,9 +23,9 @@ namespace RitsukageGif.Desktop
         private readonly ScreenshotAnnotationSession? _annotationSession;
         private readonly ScreenshotAnnotationSurface? _annotationSurface;
         private readonly OverlayCanvas _canvas;
-        private readonly SelectionHintsSurface _hints;
         private readonly SelectionCoordinator _coordinator;
         private readonly SelectionFrameControls _frameControls;
+        private readonly SelectionHintsSurface _hints;
         private readonly Grid _layers;
         private readonly SelectionRegionInfoBar _regionInfo;
         private readonly ScreenshotToolbar? _screenshotToolbar;
@@ -273,20 +273,21 @@ namespace RitsukageGif.Desktop
             InvalidateCanvas();
         }
 
-        public PixelPoint Snap(PixelPoint point, int mode)
+        internal int? FindEdge(PixelPoint point, bool vertical)
         {
-            return _canvas.Snap(point, mode);
+            return _canvas.FindEdge(point, vertical);
         }
 
         public void Refresh(PixelRect selected, PixelPoint point, int mode)
         {
-            var cursor = SelectionCursors[_coordinator.ManipulationCursor(point) ?? StandardCursorType.Cross];
+            var cursor = SelectionCursors[_coordinator.ManipulationCursor() ?? StandardCursorType.Cross];
             if (!ReferenceEquals(Cursor, cursor)) Cursor = cursor;
             if (_lastPoint != point) _canvas.OperationError = null;
             _lastPoint = point;
             _lastMode = mode;
             _canvas.Selected = selected;
             _canvas.Snapshot = _coordinator.Snapshot;
+            _canvas.SnapEdges = _coordinator.SnapEdges;
             if (_coordinator.ScreenshotMode && !selected.IsEmpty)
                 _canvas.SelectionMarkerScale = _coordinator.SelectionMarkerScale(selected);
             _canvas.HintMode = _coordinator.HintMode;

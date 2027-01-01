@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using SkiaSharp;
-using Avalonia_PixelPoint = Avalonia.PixelPoint;
 
 namespace RitsukageGif.Desktop
 {
@@ -418,12 +417,7 @@ namespace RitsukageGif.Desktop
                     MeasurementControlBounds = Controls ? _controlBounds : default;
                     _pressRegion = ResolveClickTarget(_selectedTarget);
                     _selectionIsWholeTarget = false;
-                    var screen = _screens.All.FirstOrDefault(item =>
-                        item.Bounds.Contains(new Avalonia_PixelPoint(_pointer.X, _pointer.Y)));
-                    var scale = UsesLocalSource && _windows.Count > 0
-                        ? _windows[0].Region.Width / Math.Max(1, _windows[0].ClientSize.Width)
-                        : screen?.Scaling ?? 1;
-                    _state.Begin(_mouse, _pointer, 4 * scale);
+                    _state.Begin(_mouse, _pointer, 4 * SelectionPointerScale(_pointer));
                     _geometryAnchor = _mouse;
                 }
 
@@ -488,6 +482,7 @@ namespace RitsukageGif.Desktop
 
                 if (down) UpdatePoint();
                 HandleSelectionKey(key, down, modifiers);
+                if (!down && key is Key.LeftShift or Key.RightShift) RefreshSnapping();
                 Refresh();
             }
             catch (Exception error)
@@ -530,8 +525,7 @@ namespace RitsukageGif.Desktop
                     if (_finished || !_shift) return;
                     try
                     {
-                        UpdatePoint();
-                        if (_state.Dragging) MoveGeometrySelection();
+                        RefreshSnapping();
                         Refresh();
                     }
                     catch (Exception error)
@@ -607,9 +601,7 @@ namespace RitsukageGif.Desktop
             if (AuxiliaryVisible && CapturePreferences.GuideMeasurements && Controls && !UsesLocalSource &&
                 !_controlPending && _controlPoint != _pointer && CurrentControlTarget is { } measurementTarget)
                 _ = DetectControlAsync(measurementTarget, _pointer);
-            var current = _windows.FirstOrDefault(window => window.Region.Contains(_pointer));
-            _mouse = current?.Snap(_pointer, Mode) ?? _pointer;
-            _mouse = ConstrainGeometryPoint(_mouse);
+            UpdateSnappedPointer();
         }
 
         private async Task DetectControlAsync(WindowTarget target, PixelPoint point)

@@ -5,7 +5,7 @@ namespace RitsukageGif.Desktop
     // ReSharper disable once ClassCannotBeInstantiated
     internal sealed partial class PinnedImageWindow
     {
-        private static byte[] TransformPngCore(byte[] png, PinnedImageTransform transform, PinnedViewTransform? view,
+        internal static byte[] TransformPngCore(byte[] png, PinnedImageTransform transform, PinnedViewTransform? view,
             CancellationToken token, RgbColorMatrix? colorMatrix = null)
         {
             var raster = PngImageCodec.Decode(png, token);

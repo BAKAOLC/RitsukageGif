@@ -14,7 +14,7 @@ namespace RitsukageGif.Desktop
             var text = await clipboard.TryGetTextAsync().WaitAsync(token);
             if (string.IsNullOrWhiteSpace(text))
                 throw new InvalidOperationException(UiText.Get("GlobalActionClipboardEmpty"));
-            await ShowTranslationAsync(View is { IsVisible: true } ? View : _services.Context, text, token);
+            await ShowTranslationAsync(VisibleMainWindow ?? _services.Context, text, token);
         }
 
         private async Task OpenScreenshotTranslationAsync(ReadOnlyMemory<byte> png)

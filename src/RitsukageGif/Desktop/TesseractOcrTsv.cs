@@ -4,10 +4,11 @@ namespace RitsukageGif.Desktop
 {
     internal static class TesseractOcrTsv
     {
-        internal static OcrRecognitionResult Parse(string tsv, string text, string language, int width, int height)
+        internal static OcrRecognitionResult Parse(string tsv, string text, string language, int width, int height,
+            bool hasHeader = true)
         {
             using var reader = new StringReader(tsv);
-            if (reader.ReadLine()?.TrimEnd('\r') !=
+            if (hasHeader && reader.ReadLine()?.TrimEnd('\r') !=
                 "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext")
                 throw new InvalidDataException("The OCR process returned an invalid TSV header.");
             var lines = new Dictionary<(int Page, int Block, int Paragraph, int Line), TesseractOcrLine>();

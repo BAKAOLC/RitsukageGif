@@ -1,6 +1,5 @@
 using System.Text;
 using Avalonia.Controls;
-using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -44,7 +43,7 @@ namespace RitsukageGif.Desktop
                     new Setter(HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
                 },
             });
-            _fileList.ItemTemplate = new FuncDataTemplate<string>((path, _) => CreateFileCard(path));
+            _fileList.ItemTemplate = ListItemTemplate.Create<string>(CreateFileCard);
             var import = Button("ImportTemplate", "ImportPreset");
             import.Click += async (_, _) => await GuardAsync(ImportAsync);
             var create = Button("EditorNew", "CreatePreset");

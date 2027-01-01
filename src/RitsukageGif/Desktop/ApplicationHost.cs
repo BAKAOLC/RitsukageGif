@@ -156,6 +156,14 @@ namespace RitsukageGif.Desktop
         }
 
         private MainWindow? View { get; set; }
+        private DashboardWindow? Dashboard { get; set; }
+
+        private Window? VisibleMainWindow => Dashboard is { IsVisible: true, WindowState: not WindowState.Minimized }
+            ? Dashboard
+            : View is { IsVisible: true, WindowState: not WindowState.Minimized }
+                ? View
+                : null;
+
         public AppSettings Settings { get; private set; } = AppSettings.Load();
         internal bool IsTaskHost => _mode == ApplicationHostMode.Task;
 
@@ -191,6 +199,7 @@ namespace RitsukageGif.Desktop
 
         public string Status => _statusKey is { } key ? UiText.Get(key) : _status;
 
+        // ReSharper disable once MemberCanBePrivate.Global
         public string? LastPath
         {
             get;
@@ -207,6 +216,8 @@ namespace RitsukageGif.Desktop
         public RecordingProgress? LatestProgress { get; private set; }
 
         public IReadOnlyList<string> LastOutputs { get; private set; } = [];
+        internal IReadOnlyList<string> LastAnimationOutputs { get; private set; } = [];
+        internal string? SelectedAnimationOutput { get; set; }
 
         private Screens Screens => _services.Screens;
         public event Action? Changed;
@@ -236,21 +247,50 @@ namespace RitsukageGif.Desktop
         public void ShowMainWindow()
         {
             if (IsClosing) return;
+            _restoreDashboardAfterCapture = false;
             _desktopToolbarSuppressedAtStartup = false;
             RefreshDesktopToolbar();
-            var created = View is null;
-            if (View is null)
+            var created = Dashboard is null;
+            if (Dashboard is null)
             {
-                View = new(this);
-                _desktop.MainWindow = View;
+                Dashboard = new(this);
+                Dashboard.InitializeTrayBehavior();
+                _desktop.MainWindow = Dashboard;
             }
 
-            View.RestoreFromTray();
-            WindowActivation.Show(View);
-            if (created) StartCleanup();
-            if (created) _ = CheckAutomaticUpdateAsync();
-            if (created && LastPath is { } path && !IsBusy) _ = View.LoadPreviewAsync(path);
+            Dashboard.RestoreFromTray();
+            WindowActivation.Show(Dashboard);
+            if (created)
+            {
+                StartCleanup();
+                _ = CheckAutomaticUpdateAsync();
+            }
+
             RefreshTray();
+        }
+
+        internal void ShowQuickRecorder()
+        {
+            if (IsClosing || IsSelecting || IsConfiguring) return;
+            if (View is { } existing)
+            {
+                WindowActivation.Show(existing);
+                return;
+            }
+
+            var recorder = new MainWindow(this);
+            View = recorder;
+            recorder.Closed += (_, _) => View = null;
+            WindowActivation.Show(recorder);
+            if (!IsBusy) _ = recorder.ResumePreviewAsync();
+        }
+
+        private void SetAnimationOutputs(IReadOnlyList<string> outputs)
+        {
+            LastPath = outputs[0];
+            LastOutputs = outputs;
+            LastAnimationOutputs = outputs;
+            SelectedAnimationOutput = outputs[0];
         }
 
         public void CancelRecording()
@@ -262,6 +302,8 @@ namespace RitsukageGif.Desktop
         public void SetCommon(int fps, int divisor, OutputFormat format, bool? cursor = null)
         {
             if (!CanEditRecordingSettings) return;
+            if (Settings.Fps == fps && Settings.Divisor == divisor && Settings.Format == format &&
+                (cursor is null || Settings.Cursor == cursor)) return;
             var settings = Settings with
             {
                 Fps = fps, Divisor = divisor, Format = format, Cursor = cursor ?? Settings.Cursor,
@@ -447,6 +489,10 @@ namespace RitsukageGif.Desktop
             {
                 if (_animationEditor is { } animationEditor && !await animationEditor.RequestCloseAsync()) return;
                 if (_editor is { } editor && !await editor.RequestCloseAsync()) return;
+                foreach (var imageEditor in _imageEditors.ToArray())
+                    if (!await imageEditor.RequestCloseAsync())
+                        return;
+                View?.SaveBeforeClose();
             }
 
             IsClosing = true;
@@ -523,7 +569,8 @@ namespace RitsukageGif.Desktop
             RunShutdownStage("desktop services", _services.Dispose);
             RunShutdownStage("shared capture source", DesktopCapture.CloseSharedSource);
             RunShutdownStage("video recorder window", CloseVideoRecorderForShutdown);
-            RunShutdownStage("main window", () => View?.CloseForShutdown());
+            RunShutdownStage("quick recorder window", () => View?.Close());
+            RunShutdownStage("main window", () => Dashboard?.Close());
             await RunShutdownStageAsync("color picker state", AppearanceColorState.Current.FlushAsync,
                 CancellationToken.None);
             RunShutdownStage("host cancellation source", _hostCancellation.Dispose);

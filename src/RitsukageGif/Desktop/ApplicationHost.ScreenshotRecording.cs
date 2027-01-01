@@ -58,7 +58,12 @@ namespace RitsukageGif.Desktop
             {
                 recorder = new(this, selection, () => Settings.Annotation, PersistAnnotationPreferences);
                 _screenshotRecorder = recorder;
-                recorder.Closed += (_, _) => _screenshotRecorder = null;
+                recorder.Closed += (_, _) =>
+                {
+                    _screenshotRecorder = null;
+                    RestoreDashboardAfterCapture();
+                    Notify();
+                };
             }
             else
             {

@@ -1,2 +1,3 @@
 "NSScreenCaptureUsageDescription" = "Record selected screens and windows.";
 "NSMicrophoneUsageDescription" = "Include microphone audio in your video recordings.";
+"NSCameraUsageDescription" = "Show the selected camera in the preview and include it in your recording.";

@@ -49,7 +49,7 @@ namespace RitsukageGif.Desktop
             _traySettings.Click += (_, _) => Dispatcher.UIThread.Post(() => _ = OpenTraySettingsAsync());
             _trayShow.Click += (_, _) =>
             {
-                if (View is { IsVisible: true }) HideToTray();
+                if (Dashboard is { IsVisible: true }) HideToTray();
                 else ShowMainWindow();
             };
             _trayExit.Click += async (_, _) => await ShutdownAsync();

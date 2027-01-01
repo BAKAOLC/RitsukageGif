@@ -90,7 +90,7 @@ namespace RitsukageGif.Desktop
             return target.ProcessId == 0 || target.ProcessId == process;
         }
 
-        private static bool IsFullyTransparentCandidate(nint handle)
+        internal static bool IsFullyTransparentCandidate(nint handle)
         {
             const int extendedStyle = -20;
             const int layered = 0x80000;

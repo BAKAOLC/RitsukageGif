@@ -19,7 +19,7 @@ namespace RitsukageGif.Desktop
                 _saveNotification = notification;
             }
 
-            var screen = View is { IsVisible: true } view
+            var screen = VisibleMainWindow is { } view
                 ? view.Screens.ScreenFromWindow(view)
                 : _services.Context.Screens.Primary;
             _saveNotification.Present(paths, screen, Settings.ScreenshotSave.QuickNotificationAction);

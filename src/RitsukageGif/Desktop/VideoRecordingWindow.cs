@@ -14,8 +14,7 @@ namespace RitsukageGif.Desktop
         private readonly StackPanel _audioOptions = new() { Spacing = 6 };
         private readonly Button _cancel;
 
-        private readonly TextBlock _colorStatus = new()
-            { TextWrapping = TextWrapping.Wrap, Foreground = AppTheme.Error };
+        private readonly TextBlock _colorStatus = new() { TextWrapping = TextWrapping.Wrap };
 
         private readonly CheckBox _cursor = new();
         private readonly TextBox _directory = new() { MinWidth = 0 };
@@ -48,6 +47,7 @@ namespace RitsukageGif.Desktop
         private List<AudioCaptureDevice> _microphoneDevices = [];
         private Task<RecordingOutcome>? _operation;
         private bool _preparing;
+        private OutputColorMode _probedColorMode;
         private string? _savedPath;
         private bool _selecting;
         private string? _systemDeviceError;
@@ -273,9 +273,9 @@ namespace RitsukageGif.Desktop
             Refresh();
             try
             {
-                _capabilities = await VideoRecordingCapabilities.ProbeAsync(_lifetime.Token);
-                if (_capabilities.Executable is null) _status.Text = UiText.Get("FfmpegMissing");
-                else if (!_capabilities.Mp4 && !_capabilities.WebM)
+                _probedColorMode = _host.Settings.CaptureColorMode;
+                _capabilities = await VideoRecordingCapabilities.ProbeRecorderAsync(_probedColorMode, _lifetime.Token);
+                if (!_capabilities.Mp4 && !_capabilities.WebM)
                     _status.Text = UiText.Get("VideoEncoderUnavailable");
                 else
                     _format.SelectedIndex = (_format.SelectedIndex, _capabilities.Mp4, _capabilities.WebM) switch
@@ -416,6 +416,13 @@ namespace RitsukageGif.Desktop
             var ownsOperation = _operation is { IsCompleted: false };
             var available = _host is { IsBusy: false, IsSelecting: false, IsConfiguring: false, IsClosing: false } &&
                             !_selecting;
+            if (available && !IsAnimationOutput && !_preparing && _capabilities is not null &&
+                _probedColorMode != _host.Settings.CaptureColorMode)
+            {
+                _ = PrepareAsync(_host.Settings.VideoRecording);
+                return;
+            }
+
             _parameters.IsEnabled = available;
             _region.Text = _host.Region is { } region
                 ? $"{region.X}, {region.Y} · {region.Width} × {region.Height} px"
@@ -457,16 +464,15 @@ namespace RitsukageGif.Desktop
             }
 
             _colorStatus.Text = UiText.Get(colorError ?? "ColorMode" + _host.Settings.CaptureColorMode);
+            _colorStatus.Foreground = colorError is null ? AppTheme.Muted : AppTheme.Error;
             _colorStatus.IsVisible = true;
             _start.IsEnabled = available && (IsAnimationOutput || !_preparing) && audioReady &&
                                _host.Region is not null && supported && colorError is null;
             if (available && (IsAnimationOutput || !_preparing))
             {
                 if (!supported)
-                    _status.Text = UiText.Get(_capabilities?.Executable is null
-                        ? "FfmpegMissing"
-                        : "VideoEncoderUnavailable");
-                else if (_status.Text == UiText.Get("VideoChecking") || _status.Text == UiText.Get("FfmpegMissing") ||
+                    _status.Text = UiText.Get("VideoEncoderUnavailable");
+                else if (_status.Text == UiText.Get("VideoChecking") ||
                          _status.Text == UiText.Get("VideoEncoderUnavailable")) _status.Text = UiText.Get("Ready");
             }
 

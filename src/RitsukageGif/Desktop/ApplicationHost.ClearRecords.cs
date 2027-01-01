@@ -21,7 +21,7 @@ namespace RitsukageGif.Desktop
             Notify();
             try
             {
-                var selection = await dialog.ShowAsync(View is { IsVisible: true } view ? view : null);
+                var selection = await dialog.ShowAsync(VisibleMainWindow);
                 if (selection is null || IsClosing || IsSelecting) return;
                 _recordClearingTask = ClearRecordsAsync(selection);
                 await _recordClearingTask;

@@ -61,7 +61,7 @@ source ffmpeg "http://127.0.0.1:8080/live" {
 };
 ```
 
-视频文件需要 FFmpeg 和 ffprobe。实时流明确指定 `size` 时只需要 FFmpeg；自动识别尺寸还需要 ffprobe。
+本地视频优先使用系统解码器。不支持的格式可回退到 FFmpeg 和 ffprobe。实时流明确指定 `size` 时只需要 FFmpeg，自动识别尺寸还需要 ffprobe。
 
 | 选项 | 含义与默认值 |
 | --- | --- |

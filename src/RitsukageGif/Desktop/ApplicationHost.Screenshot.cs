@@ -8,6 +8,7 @@ namespace RitsukageGif.Desktop
     {
         private readonly AsyncLocal<ScreenshotInvocation?> _screenshotInvocation = new();
         private SelectionResult? _lastScreenshotSelection;
+        private bool _restoreDashboardAfterCapture;
         private CancellationTokenSource? _screenshotCancellation;
         private Task? _screenshotOperation;
         private SelectionCoordinator? _screenshotSelection;
@@ -108,7 +109,26 @@ namespace RitsukageGif.Desktop
             finally
             {
                 if (ReferenceEquals(_screenshotOperation, completion.Task)) _screenshotOperation = null;
+                RestoreDashboardAfterCapture();
                 Notify();
+            }
+        }
+
+        private void RestoreDashboardAfterCapture()
+        {
+            if (!_restoreDashboardAfterCapture || IsClosing || _screenshotOperation is not null ||
+                _screenshotRecorder is not null) return;
+            _restoreDashboardAfterCapture = false;
+            if (Dashboard is not { IsVisible: false, IsHiddenInTray: false } dashboard) return;
+            var activate = dashboard.ShowActivated;
+            dashboard.ShowActivated = false;
+            try
+            {
+                dashboard.Show();
+            }
+            finally
+            {
+                dashboard.ShowActivated = activate;
             }
         }
 
@@ -127,23 +147,20 @@ namespace RitsukageGif.Desktop
             using var cancellation = new CancellationTokenSource();
             _screenshotCancellation = cancellation;
             IsSelecting = true;
-            RefreshDesktopToolbar();
             ScreenshotCompletion? completed = null;
             try
             {
+                Notify();
                 if (resolveActiveWindow)
                 {
-                    Notify();
                     initialTarget = await WindowLocator.ActiveWindowAsync(cancellation.Token)
                                     ?? throw new InvalidOperationException(UiText.Get("WindowNotFound"));
                     initialRegion = source == CaptureSourceKind.Window ? initialTarget.Client : initialTarget.Bounds;
                 }
 
-                var operation = CaptureScreenshotAsync(source, cancellation.Token, initialRegion, confirmAction,
+                completed = await CaptureScreenshotAsync(source, cancellation.Token, initialRegion, confirmAction,
                     autoConfirm, initialTarget, outputHandler, wholeInitialTarget, delay, startWithScrolling,
                     copyTextOutput, translateOutput, initialGeometry, startWithRecording, invocation);
-                Notify();
-                completed = await operation;
             }
             catch (OperationCanceledException error) when (cancellation.IsCancellationRequested ||
                                                            error.CancellationToken.IsCancellationRequested)
@@ -209,6 +226,12 @@ namespace RitsukageGif.Desktop
                 : null;
             try
             {
+                if (Dashboard is { IsVisible: true, WindowState: not WindowState.Minimized } dashboard)
+                {
+                    _restoreDashboardAfterCapture = true;
+                    await CaptureWindowVisibility.HideAsync(dashboard, token);
+                }
+
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, token);
                 token.ThrowIfCancellationRequested();
                 PlayScreenshotSound(ScreenshotSoundTiming.Start);

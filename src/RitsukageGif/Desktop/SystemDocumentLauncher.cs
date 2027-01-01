@@ -18,6 +18,9 @@ namespace RitsukageGif.Desktop
             if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
                 throw new PlatformNotSupportedException(
                     "Opening documents in a default application is not supported on this platform.");
+            if (OperatingSystem.IsLinux() && startProcess is null &&
+                await Task.Run(() => LinuxDesktop.TryOpen(path), token).ConfigureAwait(false)) return;
+            token.ThrowIfCancellationRequested();
             var start = new ProcessStartInfo(OperatingSystem.IsMacOS() ? "/usr/bin/open" : "xdg-open")
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true,

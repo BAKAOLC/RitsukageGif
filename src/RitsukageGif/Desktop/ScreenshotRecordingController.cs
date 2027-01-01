@@ -5,24 +5,23 @@ namespace RitsukageGif.Desktop
 {
     internal sealed partial class ScreenshotRecordingController : IDisposable
     {
+        internal const int Divisor = 1;
         private static readonly ILogger Logger = LogHub.GetLogger("Desktop.ScreenshotRecording");
+        private readonly ScreenshotRecordingAudioDiscovery _audioDiscovery;
         private readonly ApplicationHost _host;
         private readonly CancellationTokenSource _lifetime = new();
-        private readonly ScreenshotRecordingAudioDiscovery _audioDiscovery;
 
         private readonly string _workspaceRoot =
             Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
-        private Task _completion = Task.CompletedTask;
-        private Task<RecordingOutcome>? _operation;
-        private ScreenshotRecordingPreferences _preferences;
 
         private IReadOnlyList<RecordingCameraDevice> _cameraDevices = [];
         private Task? _closeTask;
+        private Task _completion = Task.CompletedTask;
         private bool _discard;
+        private Task<RecordingOutcome>? _operation;
+        private ScreenshotRecordingPreferences _preferences;
         private bool _transition;
         private string? _workspace;
-
-        internal SelectionResult Selection { get; private set; }
 
         internal ScreenshotRecordingController(ApplicationHost host, SelectionResult selection)
         {
@@ -36,9 +35,10 @@ namespace RitsukageGif.Desktop
             Cursor = selection.Cursor;
             _host.Changed += HostChanged;
         }
+
+        internal SelectionResult Selection { get; private set; }
         internal int Fps { get; set; } = 24;
         internal int DelaySeconds { get; set; }
-        internal const int Divisor = 1;
         private bool Cursor { get; set; }
         internal bool Quick { get; set; }
         internal bool SystemAudio { get; set; } = true;
@@ -233,6 +233,13 @@ namespace RitsukageGif.Desktop
                     _host.CreateRecordingReviewOutputContext())
                 {
                     CaptureTitle = Selection.Target?.Title, CaptureProcess = Selection.Target?.Process,
+                    AudioTracks = (systemAudio, microphone) switch
+                    {
+                        (true, true) => [VideoAudioTrackKind.SystemAudio, VideoAudioTrackKind.Microphone],
+                        (true, false) => [VideoAudioTrackKind.SystemAudio],
+                        (false, true) => [VideoAudioTrackKind.Microphone],
+                        _ => [],
+                    },
                     PublishOutput = PublishOutput,
                     Colors = colors, FramesPerSecond = capture.Fps,
                     InputEffects = CaptureInputEffects(cursor),
@@ -259,7 +266,8 @@ namespace RitsukageGif.Desktop
                 {
                     _workspace = Path.Combine(_workspaceRoot, "RitsukageGif-record-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(_workspace);
-                    path = Path.Combine(_workspace, video ? "capture.mkv" : "capture.png");
+                    path = Path.Combine(_workspace,
+                        video ? ReviewVideoFile(colors, systemAudio || microphone) : "capture.png");
                 }
 
                 if (path is null) return;
@@ -311,6 +319,15 @@ namespace RitsukageGif.Desktop
                 _transition = false;
                 Notify();
             }
+        }
+
+        private static string ReviewVideoFile(OutputColorMode colors, bool audio)
+        {
+            // Keep lossless FFV1 when both recording and review tools are present.
+            var executable = FfmpegEncoder.FindExecutable();
+            if (executable is not null && File.Exists(Path.Combine(Path.GetDirectoryName(executable)!,
+                    OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe"))) return "capture.mkv";
+            return NativeVideoWriter.CanRecord(colors, audio) ? "capture.mp4" : "capture.mkv";
         }
 
         internal async Task StopAsync()

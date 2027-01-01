@@ -11,6 +11,7 @@ namespace RitsukageGif.Desktop
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
             var directory = Path.GetFullPath(path);
             Directory.CreateDirectory(directory);
+            if (OperatingSystem.IsLinux() && LinuxDesktop.TryOpen(directory)) return;
             var start = new ProcessStartInfo
             {
                 FileName = OperatingSystem.IsWindows() ? "explorer.exe" :

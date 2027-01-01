@@ -111,7 +111,7 @@ namespace RitsukageGif.Desktop
                     new TextBlock
                     {
                         [!TextBlock.TextProperty] = LiveText.Resource(FfmpegEncoder.FindExecutable() is null
-                            ? "FfmpegMissing"
+                            ? "FfmpegOptional"
                             : "FfmpegFound"),
                         TextWrapping = TextWrapping.Wrap, Foreground = AppTheme.Muted,
                         FontSize = 12, Margin = new(24, 0, 0, 0),

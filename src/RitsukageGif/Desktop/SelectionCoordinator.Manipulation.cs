@@ -21,12 +21,12 @@ namespace RitsukageGif.Desktop
             ? _manipulationMoved ? SelectionPhase.Dragging : SelectionPhase.Pressed
             : null;
 
-        internal StandardCursorType? ManipulationCursor(PixelPoint point)
+        internal StandardCursorType? ManipulationCursor()
         {
             if (ScreenshotDrawing || _state.Selected.IsEmpty || _state.Dragging) return null;
             var handle = SelectionManipulating
                 ? _selectionManipulation
-                : SelectionHit(Snapshot.Region, point, SelectionPointerScale(point));
+                : SelectionHit(Snapshot.Region, _pointer, SelectionPointerScale(_pointer));
             if (GeometrySizeFixed && handle != 0) return StandardCursorType.SizeAll;
             return handle switch
             {
@@ -42,23 +42,20 @@ namespace RitsukageGif.Desktop
         private double SelectionPointerScale(PixelPoint point, bool marker = false)
         {
             if (UsesLocalSource && _windows.Count > 0)
-                return _windows[0].Region.Width / Math.Max(1, _windows[0].ClientSize.Width);
+                return _windows[0].ScreenshotToolbarScale;
             var screens = _screens.All;
             var position = new Avalonia_PixelPoint(point.X, point.Y);
             // The pointer-move path indexes IReadOnlyList to avoid allocating an interface enumerator.
             // ReSharper disable once ForCanBeConvertedToForeach
             for (var index = 0; index < screens.Count; index++)
-                if (marker
-                        ? screens[index].Bounds.ContainsExclusive(position)
-                        : screens[index].Bounds.Contains(position))
+                if (screens[index].Bounds.ContainsExclusive(position))
                     return screens[index].Scaling;
             return marker ? _screens.Primary?.Scaling ?? 1 : 1;
         }
 
         internal double SelectionMarkerScale(PixelRect region)
         {
-            return SelectionPointerScale(new(region.X + region.Width / 2 + region.Width % 2,
-                region.Y + region.Height / 2 + region.Height % 2), true);
+            return SelectionPointerScale(new(region.X + region.Width / 2, region.Y + region.Height / 2), true);
         }
 
         internal bool BeginScreenshotManipulation(OverlayWindow window, PixelPoint point, bool shift)
@@ -111,28 +108,29 @@ namespace RitsukageGif.Desktop
                 var dy = (long)point.Y - _manipulationAnchor.Y;
                 _manipulationMoved |=
                     (double)dx * dx + (double)dy * dy > _manipulationThreshold * _manipulationThreshold;
-                if (_manipulationMoved)
-                {
-                    if (_screenshotMouseManipulation && _selectionManipulation == MoveSelection && _shift)
-                    {
-                        if (Math.Abs(dx) > Math.Abs(dy)) dy = 0;
-                        else dx = 0;
-                    }
-
-                    var transformed = TransformSelection(_manipulationStartRegion, _manipulationLimits, dx, dy,
-                        _selectionManipulation);
-                    transformed = ConstrainGeometryResize(transformed, _manipulationLimits, _selectionManipulation, dx,
-                        dy);
-                    _selectionIsWholeTarget = transformed == _manipulationOriginal && _manipulationWasWholeTarget;
-                    _state.Set(transformed);
-                    TransformShape(_manipulationShape, _manipulationOriginal, transformed);
-                }
+                if (_manipulationMoved) MoveManipulation(dx, dy);
 
                 if (!left) _selectionManipulation = 0;
                 return true;
             }
 
             return pressed && left && TryBeginSelectionManipulation(point);
+        }
+
+        private void MoveManipulation(long dx, long dy)
+        {
+            if (_screenshotMouseManipulation && _selectionManipulation == MoveSelection && _shift)
+            {
+                if (Math.Abs(dx) > Math.Abs(dy)) dy = 0;
+                else dx = 0;
+            }
+
+            var transformed = TransformSelection(_manipulationStartRegion, _manipulationLimits, dx, dy,
+                _selectionManipulation);
+            transformed = SnapManipulation(transformed, dx, dy);
+            _selectionIsWholeTarget = transformed == _manipulationOriginal && _manipulationWasWholeTarget;
+            _state.Set(transformed);
+            TransformShape(_manipulationShape, _manipulationOriginal, transformed);
         }
 
         private bool TryBeginSelectionManipulation(PixelPoint point, OverlayWindow? pressWindow = null)
@@ -160,6 +158,8 @@ namespace RitsukageGif.Desktop
             }
 
             if (GeometrySizeFixed) handle = MoveSelection;
+            SnapEdges = default;
+            _mouse = point;
             _selectionManipulation = handle;
             _manipulationOriginal = snapshot.Region;
             _manipulationStartRegion = startRegion;
@@ -229,16 +229,19 @@ namespace RitsukageGif.Desktop
                    !_state.Selected.IsEmpty && HitScreenshotRectangle(_state.Selected, point) == 0;
         }
 
-        private static int HitScreenshotRectangle(PixelRect region, PixelPoint point)
+        private int HitScreenshotRectangle(PixelRect region, PixelPoint point)
         {
-            const int edgeDistance = 8;
+            var edgeDistance = Math.Max(8, 5 * SelectionMarkerScale(region));
             if (region.IsEmpty || point.X < region.X - edgeDistance || point.X > region.Right + edgeDistance ||
                 point.Y < region.Y - edgeDistance || point.Y > region.Bottom + edgeDistance) return 0;
             var hit = 0;
-            if (Math.Abs(point.X - region.X) <= edgeDistance) hit |= 1;
-            if (Math.Abs(point.Y - region.Y) <= edgeDistance) hit |= 2;
-            if (Math.Abs(point.X - region.Right) <= edgeDistance) hit |= 4;
-            if (Math.Abs(point.Y - region.Bottom) <= edgeDistance) hit |= 8;
+            var left = Math.Abs(point.X - region.X);
+            var right = Math.Abs(point.X - region.Right);
+            var top = Math.Abs(point.Y - region.Y);
+            var bottom = Math.Abs(point.Y - region.Bottom);
+            // Narrow selections can have overlapping handles. Keep the midpoint available for moving.
+            if (left != right && Math.Min(left, right) <= edgeDistance) hit |= left < right ? 1 : 4;
+            if (top != bottom && Math.Min(top, bottom) <= edgeDistance) hit |= top < bottom ? 2 : 8;
             return hit == 0 ? MoveSelection : hit;
         }
 

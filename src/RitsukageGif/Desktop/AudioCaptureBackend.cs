@@ -8,7 +8,8 @@ namespace RitsukageGif.Desktop
 
         public static bool IsAvailable(VideoRecordingCapabilities capabilities)
         {
-            return IsSupported && (!OperatingSystem.IsLinux() || capabilities.AudioInputFormats.Contains("pulse"));
+            return IsSupported && (!OperatingSystem.IsLinux() || PulseAudio.Available ||
+                                   capabilities.AudioInputFormats.Contains("pulse"));
         }
 
         public static IAudioCaptureSource Create(bool systemAudio, string? deviceId, CancellationToken token = default)

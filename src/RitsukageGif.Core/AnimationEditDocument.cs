@@ -94,7 +94,7 @@ namespace RitsukageGif.Core
             var document = new AnimationEditDocument();
             try
             {
-                var frames = document.Read(path, false, token, out var iterations);
+                var frames = document.Read([path], false, token, out var iterations);
                 token.ThrowIfCancellationRequested();
                 document._current = new(frames.AsReadOnly(), iterations);
                 Logger.ZLogInformation(
@@ -131,6 +131,23 @@ namespace RitsukageGif.Core
             Commit(frames);
         }
 
+        public void AdjustDelay(IEnumerable<int> indices, int offsetMs, int percent)
+        {
+            var frames = Frames.ToArray();
+            var changed = false;
+            foreach (var index in Select(indices))
+            {
+                var frame = frames[index];
+                var scaled = Math.Round(frame.DelayMs * (double)percent / 100, MidpointRounding.AwayFromZero);
+                var delay = (int)Math.Clamp(scaled + offsetMs, 1, 86400000);
+                if (delay == frame.DelayMs) continue;
+                frames[index] = frame with { DelayMs = delay };
+                changed = true;
+            }
+
+            if (changed) Commit(frames);
+        }
+
         public void SetIterations(uint iterations)
         {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(iterations, ushort.MaxValue);
@@ -147,6 +164,16 @@ namespace RitsukageGif.Core
                 if (selected.Contains(index)) frames.Add(Frames[index]);
             }
 
+            Commit(frames);
+        }
+
+        public void ReverseFrames(IEnumerable<int> indices)
+        {
+            var selected = Select(indices);
+            if (selected.Length < 2) return;
+            var frames = Frames.ToArray();
+            for (var i = 0; i < selected.Length; i++)
+                frames[selected[i]] = Frames[selected[^(i + 1)]];
             Commit(frames);
         }
 
@@ -203,23 +230,29 @@ namespace RitsukageGif.Core
 
         public void Import(string path, int insertIndex, CancellationToken token = default)
         {
+            Import([path], insertIndex, null, token);
+        }
+
+        public int Import(IReadOnlyList<string> paths, int insertIndex, Action<int, int>? progress,
+            CancellationToken token)
+        {
             CheckInsert(insertIndex);
+            if (paths.Count == 0) return 0;
             try
             {
-                var added = Read(path, true, token, out _);
+                var added = Read(paths, true, token, out _, progress);
                 var frames = Frames.ToList();
                 frames.InsertRange(insertIndex, added);
                 token.ThrowIfCancellationRequested();
                 Commit(frames);
+                return added.Count;
             }
-            catch (Exception error) when (token.IsCancellationRequested &&
-                                          error is MagickException or ObjectDisposedException)
-            {
-                throw new OperationCanceledException(token);
-            }
-            finally
+            catch (Exception error)
             {
                 Prune();
+                if (token.IsCancellationRequested && error is MagickException or ObjectDisposedException)
+                    throw new OperationCanceledException(token);
+                throw;
             }
         }
 

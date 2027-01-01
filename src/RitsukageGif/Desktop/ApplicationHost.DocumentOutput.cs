@@ -46,7 +46,7 @@ namespace RitsukageGif.Desktop
         private Task<bool> PrintScreenshotDocumentAsync(Window? owner, ScreenshotResult result,
             CancellationToken token)
         {
-            return ScreenshotPrintService.PrintAsync((owner ?? View)?.TryGetPlatformHandle()?.Handle ?? 0,
+            return ScreenshotPrintService.PrintAsync((owner ?? VisibleMainWindow)?.TryGetPlatformHandle()?.Handle ?? 0,
                 result.Png, "RitsukageGif", token);
         }
     }

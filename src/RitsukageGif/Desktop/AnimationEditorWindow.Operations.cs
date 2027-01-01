@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -12,6 +13,43 @@ namespace RitsukageGif.Desktop
     {
         internal Task ActiveOperation { get; private set; } = Task.CompletedTask;
 
+        private void ReleaseDocument(AnimationEditDocument? document)
+        {
+            if (document is not null) _documentCleanup = Task.WhenAll(_documentCleanup, Task.Run(document.Dispose));
+        }
+
+        private async Task CancelOperationAsync()
+        {
+            if (_operation is not { IsCancellationRequested: false } operation) return;
+            _cancel.IsEnabled = false;
+            SetStatus("Cancelling");
+            await operation.CancelAsync();
+        }
+
+        private Action<int, int> BeginLoadProgress(string key)
+        {
+            var operation = _operation!;
+            _transportControls.IsVisible = false;
+            _loadProgress.Value = 0;
+            _loadProgress.IsIndeterminate = true;
+            _loadProgress.IsVisible = true;
+            SetStatus(key, 0);
+            var nextUpdate = 0L;
+            return (done, total) =>
+            {
+                var now = Environment.TickCount64;
+                if (now < nextUpdate && done != total) return;
+                nextUpdate = now + 80;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_operation != operation || operation.IsCancellationRequested) return;
+                    _loadProgress.IsIndeterminate = total == 0;
+                    if (total > 0) _loadProgress.Value = done / (double)total;
+                    SetStatus(key, done);
+                });
+            };
+        }
+
         private async Task RunAsync(Func<CancellationToken, Task> action, [CallerMemberName] string operation = "",
             CancellationToken callerToken = default)
         {
@@ -19,10 +57,11 @@ namespace RitsukageGif.Desktop
             CrashRecoverySession.Current?.MarkOperation($"Animation editor: {operation}");
             var started = Stopwatch.GetTimestamp();
             Logger.ZLogInformation($"Animation editor operation started. Operation={operation}");
-            _playback.Stop();
+            StopPlayback();
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(callerToken, _lifetime.Token);
             _operation = cancellation;
             _editing.IsEnabled = false;
+            _cancel.IsEnabled = true;
             _cancel.IsVisible = true;
             SetStatus("AnimationWorking");
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -52,11 +91,15 @@ namespace RitsukageGif.Desktop
                 _operation = null;
                 _editing.IsEnabled = true;
                 _cancel.IsVisible = false;
+                _loadProgress.IsVisible = false;
+                _loadProgress.IsIndeterminate = false;
+                _transportControls.IsVisible = true;
                 completion.SetResult();
             }
         }
 
-        private Task MutateAsync(Action<AnimationEditDocument> action, [CallerMemberName] string operation = "")
+        private Task MutateAsync(Action<AnimationEditDocument> action, Action? afterRefresh = null,
+            [CallerMemberName] string operation = "")
         {
             return RunAsync(async token =>
             {
@@ -74,8 +117,16 @@ namespace RitsukageGif.Desktop
                     token.ThrowIfCancellationRequested();
                     action(_document);
                 }, token);
-                if (!ReferenceEquals(before, _document.Frames) || iterations != _document.Iterations) _dirty = true;
+                if (ReferenceEquals(before, _document.Frames) && iterations == _document.Iterations)
+                {
+                    UpdateFrameSummary();
+                    SetOverview();
+                    return;
+                }
+
+                _dirty = true;
                 Refresh();
+                afterRefresh?.Invoke();
             }, operation);
         }
 
@@ -129,17 +180,19 @@ namespace RitsukageGif.Desktop
             return MutateAsync(d => d.Redo());
         }
 
-        private async Task MoveFrameAsync(int offset)
+        private Task MoveFrameAsync(int offset)
         {
             var frames = SelectedFrames();
-            if (!HasFrameSelection(frames)) return;
+            if (!HasFrameSelection(frames)) return Task.CompletedTask;
             var primary = Math.Max(0, Array.IndexOf(frames, CurrentFrame));
-            int[]? moved = null;
-            await MutateAsync(d => moved = d.MoveSelected(frames, offset));
-            if (moved is null || moved.Length == 0) return;
-            var current = moved[Math.Min(primary, moved.Length - 1)];
-            var selection = new List<int>(moved.Length) { current };
-            selection.AddRange(moved.Where(index => index != current));
+            return MutateAsync(d => frames = d.MoveSelected(frames, offset), () => SelectEditedFrames(frames, primary));
+        }
+
+        private void SelectEditedFrames(int[] indices, int primary = 0)
+        {
+            var current = indices[primary];
+            var selection = new List<int>(indices.Length) { current };
+            selection.AddRange(indices.Where(index => index != current));
             _refreshing = true;
             try
             {
@@ -166,7 +219,7 @@ namespace RitsukageGif.Desktop
             if (_languageClosed || _operation is not null) return;
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
             token = lifetime.Token;
-            if (await ConfirmDiscardAsync(token)) await LoadAsync(path, token);
+            if (await ConfirmDiscardAsync(token)) await LoadAsync(path, callerToken: token);
             token.ThrowIfCancellationRequested();
         }
 
@@ -180,29 +233,40 @@ namespace RitsukageGif.Desktop
             if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) await LoadAsync(path);
         }
 
-        private Task LoadAsync(string path, CancellationToken callerToken = default)
+        private Task LoadAsync(string path, string[]? additional = null, CancellationToken callerToken = default)
         {
             return RunAsync(async token =>
             {
-                var loaded = await AnimationImportProcess.OpenAsync(path, token: token);
+                var report =
+                    BeginLoadProgress(additional is null ? "AnimationOpenProgress" : "AnimationImportProgress");
+                var loaded = await Task.Run(() => AnimationImportProcess.OpenAsync(path,
+                    progress: (done, total) => report(done, additional is null ? total : 0), token: token), token);
                 try
                 {
+                    if (additional is not null)
+                    {
+                        var offset = loaded.Frames.Count;
+                        await Task.Run(() => loaded.Import(additional, offset,
+                            (done, total) => report(offset + done, offset + total), token), token);
+                    }
+
                     await _canvas.LoadFrameAsync(loaded.Frames[0].Path, token);
-                    token.ThrowIfCancellationRequested();
                 }
                 catch
                 {
-                    loaded.Dispose();
+                    ReleaseDocument(loaded);
                     throw;
                 }
 
                 _displayedPath = loaded.Frames[0].Path;
                 _thumbnailCache.Clear();
-                _document?.Dispose();
+                ReleaseDocument(_document);
                 _document = loaded;
-                _path = path;
-                _dirty = false;
-                Refresh();
+                _path = additional is null ? path : null;
+                _dirty = additional is not null;
+                _displayedFrame = 0;
+                _canvas.Fit();
+                Refresh(0);
             }, callerToken: callerToken);
         }
 
@@ -221,17 +285,17 @@ namespace RitsukageGif.Desktop
                 }
                 catch
                 {
-                    document.Dispose();
+                    ReleaseDocument(document);
                     throw;
                 }
 
                 _displayedPath = document.Frames[0].Path;
                 _thumbnailCache.Clear();
-                _document?.Dispose();
+                ReleaseDocument(_document);
                 _document = document;
                 _path = null;
                 _dirty = true;
-                Refresh();
+                Refresh(0);
             });
         }
 
@@ -240,17 +304,69 @@ namespace RitsukageGif.Desktop
             var files = await StorageProvider.OpenFilePickerAsync(new()
                 { Title = UiText.Get("AnimationImport"), AllowMultiple = true, FileTypeFilter = [AnimationFiles()] });
             var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
-            var index = CurrentFrame + 1;
-            if (paths.Length > 0)
-                await EditAsync((d, token) =>
+            if (paths.Length == 0) return;
+            await ImportPathsAsync(paths);
+        }
+
+        private void HandleDrag(object? sender, DragEventArgs args)
+        {
+            args.DragEffects = _operation is null && args.DataTransfer.Contains(DataFormat.File)
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
+            args.Handled = true;
+        }
+
+        private void HandleDrop(object? sender, DragEventArgs args)
+        {
+            _ = HandleDropAsync(args);
+        }
+
+        private async Task HandleDropAsync(DragEventArgs args)
+        {
+            args.Handled = true;
+            if (_operation is not null || args.DataTransfer.TryGetFiles() is not { } files) return;
+            var paths = files.OfType<IStorageFile>().Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+            if (paths.Length == 0) return;
+            args.DragEffects = DragDropEffects.Copy;
+            StopPlayback();
+            try
+            {
+                var onTimeline = _frames.Bounds.Contains(args.GetPosition(_editing));
+                var emptyCanvas = !onTimeline && _path is null && !_dirty && !_canvas.HasChanges;
+                if (paths.Length > 1 && (_document is null || emptyCanvas))
+                    await LoadAsync(paths[0], paths[1..]);
+                else if (_document is null || (paths.Length == 1 && !onTimeline))
+                    await OpenPathAsync(paths[0]);
+                else
+                    await ImportPathsAsync(paths);
+            }
+            catch (OperationCanceledException)
+            {
+                SetStatus("Cancelled");
+            }
+            catch (Exception error)
+            {
+                SetStatusError(error.Message);
+            }
+        }
+
+        private Task ImportPathsAsync(string[] paths)
+        {
+            if (_document is not { } document) return LoadAsync(paths[0], paths.Length > 1 ? paths[1..] : null);
+            return RunAsync(async token =>
+            {
+                if (_canvas.HasChanges)
                 {
-                    foreach (var path in paths)
-                    {
-                        var count = d.Frames.Count;
-                        d.Import(path, index, token);
-                        index += d.Frames.Count - count;
-                    }
-                });
+                    SetStatus("AnimationApplyFirst");
+                    return;
+                }
+
+                var first = CurrentFrame + 1;
+                var report = BeginLoadProgress("AnimationImportProgress");
+                var count = await Task.Run(() => document.Import(paths, first, report, token), token);
+                _dirty = true;
+                Refresh(first, count);
+            });
         }
 
         private async Task ExportAsync()
@@ -343,7 +459,7 @@ namespace RitsukageGif.Desktop
             _confirming = true;
             try
             {
-                if (_operation is { } operation) await operation.CancelAsync();
+                await CancelOperationAsync();
                 await ActiveOperation;
                 await _frameLoad;
                 if (!await ConfirmDiscardAsync())
@@ -354,6 +470,7 @@ namespace RitsukageGif.Desktop
 
                 _allowClose = true;
                 Close();
+                await _documentCleanup;
                 return true;
             }
             catch (Exception error)

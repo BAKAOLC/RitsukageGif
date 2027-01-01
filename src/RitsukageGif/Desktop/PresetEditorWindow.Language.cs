@@ -17,13 +17,16 @@ namespace RitsukageGif.Desktop
 
             if (_allowClose) return;
             UpdateTitle();
+            UpdatePosition();
             RefreshToolbarTips();
             if (_workspacePath is { } path)
                 ToolTip.SetTip(_workspaceTitle, UiText.Get("EditorWorkspace") + ": " + path);
+            else _workspaceTitle.Text = UiText.Get("EditorWorkspace");
             var diagnostic = _diagnostics.SelectedItem;
             RefreshDiagnostics();
             _diagnostics.SelectedItem = diagnostic;
             RefreshRecordingProgress();
+            RefreshLoadingProgress();
             // AvaloniaEdit resolves its search labels when applying the template.
             // Keep the panel (and its query/options) while recreating only that visual tree.
             if (_editor.SearchPanel is { Template: { } template } search)
@@ -50,7 +53,8 @@ namespace RitsukageGif.Desktop
 
             // Recompute localized analysis without replacing documents, caret positions or undo history.
             _semantic = null;
-            _semanticText = null;
+            _revision++;
+            _completionOffset = null;
             _completion?.Close();
             _analysis.Stop();
             _analysis.Start();

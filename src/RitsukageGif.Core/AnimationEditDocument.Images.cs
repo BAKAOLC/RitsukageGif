@@ -6,11 +6,34 @@ namespace RitsukageGif.Core
     // ReSharper disable once ClassCannotBeInstantiated
     public sealed partial class AnimationEditDocument
     {
-        private List<AnimationEditFrame> Read(string path, bool fit, CancellationToken token, out uint iterations)
+        private List<AnimationEditFrame> Read(IReadOnlyList<string> paths, bool fit, CancellationToken token,
+            out uint iterations, Action<int, int>? progress = null)
         {
-            var info = new MediaProcessingService().InspectAsync(path, token).GetAwaiter().GetResult();
-            ValidateSize(info.Width, info.Height);
+            var inputs = paths.Select(path => MediaProcessingService.Inspect(Path.GetFullPath(path), token)).ToArray();
+            var total = inputs.Sum(info => info.Frames);
+            progress?.Invoke(0, total);
             var frames = new List<AnimationEditFrame>();
+            iterations = 0;
+            foreach (var info in inputs)
+            {
+                ValidateSize(info.Width, info.Height);
+                var before = frames.Count;
+                iterations = ReadFrames(info, fit, Append, token);
+                if (frames.Count == before) throw new InvalidDataException();
+            }
+
+            return frames;
+
+            void Append(AnimationEditFrame frame)
+            {
+                frames.Add(frame);
+                progress?.Invoke(frames.Count, total);
+            }
+        }
+
+        private uint ReadFrames(MediaInfo info, bool fit, Action<AnimationEditFrame> append, CancellationToken token)
+        {
+            var path = info.Path;
             uint loops = 0;
 
             switch (info)
@@ -45,9 +68,7 @@ namespace RitsukageGif.Core
                     break;
             }
 
-            if (frames.Count == 0) throw new InvalidDataException();
-            iterations = loops;
-            return frames;
+            return loops;
 
             void Add(IMagickImage<byte> image)
             {
@@ -63,7 +84,7 @@ namespace RitsukageGif.Core
                     image.Extent((uint)Width, (uint)Height, Gravity.Center);
                 }
 
-                frames.Add(Store(image, delay, token));
+                append(Store(image, delay, token));
             }
         }
 

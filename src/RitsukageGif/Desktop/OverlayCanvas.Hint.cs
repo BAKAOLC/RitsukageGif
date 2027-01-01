@@ -146,7 +146,7 @@ namespace RitsukageGif.Desktop
             }
         }
 
-        private Rect GetMagnifierFrame(Point mouse)
+        private Rect GetMagnifierFrame(Point mouse, (Rect Vertical, Rect Horizontal) guides)
         {
             var defaultVisible = CapturePreferences.ShowMagnifier &&
                                  (Snapshot?.Phase == SelectionPhase.Dragging ||
@@ -162,7 +162,7 @@ namespace RitsukageGif.Desktop
                                                         : 0));
             return Bounds.Height - HintMargin * 2 < lensSize.Height || Bounds.Width < lensSize.Width + HintMargin * 2
                 ? default
-                : SelectionMagnifierPlacement.Place(Bounds.Size, lensSize, mouse, Scale);
+                : SelectionMagnifierPlacement.Place(Bounds.Size, lensSize, mouse, Scale, guides);
         }
 
         private void DrawActionChips(DrawingContext context, Rect frame)

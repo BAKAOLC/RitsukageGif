@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text;
-using System.Text.Json;
 using ImageMagick;
 
 namespace RitsukageGif.Desktop
@@ -29,8 +27,6 @@ namespace RitsukageGif.Desktop
                     token.ThrowIfCancellationRequested();
                     var pathProgress =
                         new RecordingReviewProgressSlice(progress, .99 * index / outputs.Count, .99 / outputs.Count);
-                    var framesDirectory = Path.Combine(workspace, index.ToString(CultureInfo.InvariantCulture));
-                    Directory.CreateDirectory(framesDirectory);
                     var hdrOutput = document.Colors == OutputColorMode.Hdr ||
                                     (document.Colors == OutputColorMode.Both && index == 1);
                     var sourceIndex = document.Colors == OutputColorMode.Both ? index : 0;
@@ -48,29 +44,24 @@ namespace RitsukageGif.Desktop
                             RenderHdrFramesAsync(source, trace, document, options, token, pathProgress),
                             temporary, source.Width, source.Height, token).ConfigureAwait(false);
                     }
+                    else if (options.Format == "mp4")
+                    {
+                        var input = document.Paths[sourceIndex];
+                        using var writer = !source.HasAudio || source.NativeAudioTracks > 0
+                            ? NativeVideoWriter.TryCreate(temporary, source.Width, source.Height,
+                                document.FramesPerSecond, options.EncodingQuality, hdrOutput, source.HasAudio ? 1 : 0)
+                            : null;
+                        if (writer is not null)
+                            await EncodeNativeVideoAsync(input, source, trace, document, options, writer,
+                                hdrOutput, token, pathProgress).ConfigureAwait(false);
+                        else
+                            await EncodeVideoAsync(input, source, trace, document, options, temporary,
+                                hdrOutput, token, pathProgress).ConfigureAwait(false);
+                    }
                     else
                     {
-                        var frames = await RenderFramesAsync(source, trace, framesDirectory, document, options,
-                                hdrOutput, token,
-                                new RecordingReviewProgressSlice(pathProgress, 0, .2))
+                        await EncodeAnimationAsync(source, trace, document, options, temporary, token, pathProgress)
                             .ConfigureAwait(false);
-                        if (options.Format == "mp4")
-                        {
-                            await EncodeVideoAsync(document.Paths[sourceIndex], document.Video, temporary,
-                                framesDirectory,
-                                frames, hdrOutput, document.FramesPerSecond, options,
-                                new(pathProgress, .2, .8), token).ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            using var animation =
-                                AnimationEditDocument.AdoptTransfer(framesDirectory, new([.. frames], 0));
-                            await animation.ExportAsync(temporary, new()
-                            {
-                                Format = options.Format, Quality = options.EncodingQuality, Colors = options.Colors,
-                                Dither = options.Dither, Lossless = false, Overwrite = false,
-                            }, new RecordingReviewProgressSlice(pathProgress, .2, .8), token).ConfigureAwait(false);
-                        }
                     }
 
                     staged.Add(temporary);
@@ -103,12 +94,66 @@ namespace RitsukageGif.Desktop
             };
         }
 
-        private static async Task<List<AnimationEditTransferFrame>> RenderFramesAsync(RecordingReviewSource source,
-            RecordingInputTraceDocument? trace, string directory, RecordingReviewDocument document,
-            RecordingReviewExportOptions options, bool hdr, CancellationToken token, IProgress<double>? progress)
+        private static async Task EncodeNativeVideoAsync(string input, RecordingReviewSource source,
+            RecordingInputTraceDocument? trace, RecordingReviewDocument document, RecordingReviewExportOptions options,
+            NativeVideoWriter writer, bool hdr, CancellationToken token, IProgress<double> progress)
         {
-            var frames = new List<AnimationEditTransferFrame>();
+            const int sampleRate = 48000;
+            var fps = document.FramesPerSecond;
+            using var audio = source.HasAudio
+                ? new NativeReviewAudio(input, options.Start, options.End, options.Speed, source.NativeAudioTracks,
+                    options.AudioMix)
+                : null;
+            var samples = audio is null ? [] : new float[(sampleRate + fps - 1) / fps * 2];
+            long index = 0;
+            long written = 0;
+            await foreach (var (frame, _) in RenderSamplesAsync(source, trace, document, options, token,
+                               progress).ConfigureAwait(false))
+            {
+                var pixels = hdr
+                    ? (frame.HdrPixels ?? throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable")))
+                    .AsMemory(0, checked(frame.Width * frame.Height * 8))
+                    : StraightPixels(frame, token);
+                writer.WriteVideo(pixels.Span, index++);
+                if (audio is null) continue;
+                var target = index * sampleRate / fps;
+                var block = samples.AsSpan(0, checked((int)(target - written) * 2));
+                var read = 0;
+                while (read < block.Length)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var count = audio.Read(block[read..]);
+                    if (count == 0)
+                    {
+                        block[read..].Clear();
+                        break;
+                    }
+
+                    read += count;
+                }
+
+                writer.WriteAudio(0, block, block.Length / 2);
+                written = target;
+            }
+
+            token.ThrowIfCancellationRequested();
+            writer.Finish();
+        }
+
+        private static async Task EncodeAnimationAsync(RecordingReviewSource source, RecordingInputTraceDocument? trace,
+            RecordingReviewDocument document, RecordingReviewExportOptions options, string output,
+            CancellationToken token, IProgress<double> progress)
+        {
+            await using var stream = File.Create(output);
+            using var writer = new AnimationFrameWriter(stream, source.Width, source.Height, options.Format,
+                new()
+                {
+                    Quality = options.EncodingQuality, Colors = options.Colors, Dither = options.Dither,
+                    Lossless = false,
+                },
+                token);
             PreviewFrame? previous = null;
+            var duration = 0;
             try
             {
                 await foreach (var (frame, delay) in RenderSamplesAsync(source, trace, document, options, token,
@@ -117,24 +162,36 @@ namespace RitsukageGif.Desktop
                     if (previous is not null && previous.Pixels.AsSpan(0, checked(frame.Width * frame.Height * 4))
                             .SequenceEqual(frame.Pixels.AsSpan(0, checked(frame.Width * frame.Height * 4))))
                     {
-                        frames[^1] = frames[^1] with { DelayMs = checked(frames[^1].DelayMs + delay) };
+                        duration = checked(duration + delay);
                         continue;
                     }
 
-                    var name = frames.Count.ToString("D8", CultureInfo.InvariantCulture) + ".png";
-                    await WriteFrameAsync(frame, Path.Combine(directory, name), hdr, token).ConfigureAwait(false);
-                    frames.Add(new(name, frame.Width, frame.Height, delay));
-                    if (options.Format == "mp4") continue;
+                    if (previous is not null) Write(previous);
                     previous?.Dispose();
                     previous = frame.Retain();
+                    duration = delay;
                 }
+
+                if (previous is not null) Write(previous);
+                writer.Complete();
+            }
+            catch (MagickException) when (token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(token);
             }
             finally
             {
                 previous?.Dispose();
             }
 
-            return frames;
+            return;
+
+            void Write(PreviewFrame frame)
+            {
+                using var image = new MagickImage();
+                ReadPixels(image, frame, token);
+                writer.Add(image, duration);
+            }
         }
 
         private static async IAsyncEnumerable<HdrAnimationFrame> RenderHdrFramesAsync(RecordingReviewSource source,
@@ -157,128 +214,95 @@ namespace RitsukageGif.Desktop
             [EnumeratorCancellation] CancellationToken token, IProgress<double>? progress)
         {
             var range = RecordingReviewSampling.Range(document, options.Start, options.End);
-            var start = (long)(options.Start * 1000);
-            var end = (long)(options.End * 1000);
             var fps = options.Format == "gif" ? Math.Min(document.FramesPerSecond, 50) : document.FramesPerSecond;
-            var count = Math.Max(1, (long)((end - start) / options.Speed * fps / 1000));
+            var count = FrameCount(options, fps);
             var quantum = options.Format == "gif" ? 100 : 1000;
             var multiplier = options.Format == "gif" ? 10 : 1;
             var written = 0L;
-            var pendingDelay = 0;
-            var pendingIndex = 0L;
-            PreviewFrame? pending = null;
-            try
+            var step = options is { Format: "gif", Quality: RecordingReviewQuality.Economy } ? 2 : 1;
+            for (var index = 0L; index < count; index += step)
             {
-                for (var index = 0L; index < count; index++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (options is { Format: "gif", Quality: RecordingReviewQuality.Economy } &&
-                        (index & 1) != 0)
-                        continue;
-                    if (pending is not null)
-                    {
-                        yield return (pending, pendingDelay);
-                        progress?.Report((pendingIndex + 1) / (double)count);
-                        pending.Dispose();
-                        pending = null;
-                    }
-
-                    var sourceIndex = range.Start + (count == 1
-                        ? 0
-                        : (long)Math.Floor((range.End - range.Start) * (double)index / (count - 1) + .5));
-                    var position = sourceIndex / (double)document.FramesPerSecond;
-                    using var original = await source.FrameAtAsync(position, token).ConfigureAwait(false);
-                    pending = RecordingEffectsComposition.Render(original, TimeSpan.FromSeconds(position), trace,
+                token.ThrowIfCancellationRequested();
+                var sourceIndex = range.Start + (count == 1
+                    ? 0
+                    : (long)Math.Floor((range.End - range.Start) * (double)index / (count - 1) + .5));
+                var position = sourceIndex / (double)document.FramesPerSecond;
+                PreviewFrame frame;
+                using (var original = await source.FrameAtAsync(position, token).ConfigureAwait(false))
+                    frame = RecordingEffectsComposition.Render(original, TimeSpan.FromSeconds(position), trace,
                         options.InputEffects, sourceIndex, range, options.Speed, source.OriginalWidth,
                         options.ProgressEffects, document.FramesPerSecond, token);
-                    var target = (long)Math.Floor((index + 1) * (double)quantum / fps + .5) * multiplier;
-                    pendingDelay = checked((int)(target - written));
+
+                using (frame)
+                {
+                    var next = Math.Min(index + step, count);
+                    var target = (long)Math.Floor(next * (double)quantum / fps + .5) * multiplier;
+                    yield return (frame, checked((int)(target - written)));
                     written = target;
-                    pendingIndex = index;
+                    progress?.Report(next / (double)count);
                 }
-
-                var total = (long)Math.Floor(count * (double)quantum / fps + .5) * multiplier;
-                pendingDelay = checked(pendingDelay + (int)(total - written));
-                yield return (pending!, pendingDelay);
-                progress?.Report(1);
-            }
-            finally
-            {
-                pending?.Dispose();
             }
         }
 
-        private static async Task WriteFrameAsync(PreviewFrame frame, string path, bool hdr, CancellationToken token)
+        private static long FrameCount(RecordingReviewExportOptions options, int fps)
         {
-            if (hdr)
-            {
-                if (frame.HdrPixels is not { } linear)
-                    throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
-                var captured = new CapturedFrame(frame.Width, frame.Height, frame.Width * 8,
-                    CapturePixelFormat.Rgba16FloatScRgb, linear.AsMemory(0, checked(frame.Width * frame.Height * 8)),
-                    new(true, frame.HdrReferenceWhiteLevel * FrameColorInfo.ScRgbReferenceWhiteNits),
-                    frame.HdrAlphaMode, 0, []);
-                await HdrImageService.SaveAsync(captured, path, new() { Overwrite = false }, token)
-                    .ConfigureAwait(false);
-                return;
-            }
+            var start = (long)(options.Start * 1000);
+            var end = (long)(options.End * 1000);
+            return Math.Max(1, (long)((end - start) / options.Speed * fps / 1000));
+        }
 
-            await Task.Run(() =>
+        private static ReadOnlyMemory<byte> StraightPixels(PreviewFrame frame, CancellationToken token)
+        {
+            var pixels = frame.Pixels.AsMemory(0, checked(frame.Width * frame.Height * 4));
+            for (var index = 3; index < pixels.Length; index += 4)
             {
+                if (pixels.Span[index] == 255) continue;
                 var captured = new CapturedFrame(frame.Width, frame.Height, frame.Width * 4,
-                    CapturePixelFormat.Bgra8Srgb, frame.Pixels.AsMemory(0, checked(frame.Width * frame.Height * 4)),
+                    CapturePixelFormat.Bgra8Srgb, pixels,
                     new(false), CaptureAlphaMode.Premultiplied, 0, []);
-                var straight = CapturedFramePixels.ToStraightBgra(captured, token);
-                using var image = new MagickImage();
-                image.ReadPixels(straight,
-                    new PixelReadSettings((uint)frame.Width, (uint)frame.Height, StorageType.Char, PixelMapping.BGRA));
-                image.ColorSpace = ColorSpace.sRGB;
-                image.SetProfile(ColorProfiles.SRGB);
-                image.Progress += (_, progress) => progress.Cancel = token.IsCancellationRequested;
-                try
-                {
-                    image.Write(path, MagickFormat.Png32);
-                    token.ThrowIfCancellationRequested();
-                }
-                catch (MagickException) when (token.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException(token);
-                }
-            }, token).ConfigureAwait(false);
-        }
-
-        private static async Task EncodeVideoAsync(string input, bool video, string output, string directory,
-            List<AnimationEditTransferFrame> frames, bool hdr, int framesPerSecond,
-            RecordingReviewExportOptions options,
-            RecordingReviewProgressSlice? progress, CancellationToken token)
-        {
-            var executable = FfmpegEncoder.FindExecutable() ?? throw new IOException(UiText.Get("FfmpegMissing"));
-            if (hdr && !(await VideoRecordingCapabilities.ProbeAsync(token).ConfigureAwait(false)).Mp4Hdr)
-                throw new NotSupportedException(UiText.Get("VideoHdrOutputUnavailable"));
-            var manifest = Path.Combine(directory, "frames.ffconcat");
-            await using (var writer = new StreamWriter(manifest, false, new UTF8Encoding(false)))
-            {
-                await writer.WriteLineAsync("ffconcat version 1.0").ConfigureAwait(false);
-                foreach (var frame in frames)
-                {
-                    token.ThrowIfCancellationRequested();
-                    await writer.WriteLineAsync("file '" + frame.FileName + "'").ConfigureAwait(false);
-                    await writer.WriteLineAsync("option framerate 1000").ConfigureAwait(false);
-                    await writer.WriteLineAsync("duration " + Number(frame.DelayMs / 1000d)).ConfigureAwait(false);
-                }
-
-                await writer.WriteLineAsync("file '" + frames[^1].FileName + "'").ConfigureAwait(false);
-                await writer.WriteLineAsync("option framerate 1000").ConfigureAwait(false);
+                return CapturedFramePixels.ToStraightBgra(captured, token);
             }
 
-            var mix = video ? options.AudioMix : [];
-            if (video && mix.Count == 0) mix = await ProbeAudioMixAsync(executable, input, token).ConfigureAwait(false);
+            return pixels;
+        }
+
+        private static void ReadPixels(MagickImage image, PreviewFrame frame, CancellationToken token)
+        {
+            image.ReadPixels(StraightPixels(frame, token).Span,
+                new PixelReadSettings((uint)frame.Width, (uint)frame.Height, StorageType.Char, PixelMapping.BGRA));
+            image.ColorSpace = ColorSpace.sRGB;
+            image.SetProfile(ColorProfiles.SRGB);
+        }
+
+        private static async Task EncodeVideoAsync(string input, RecordingReviewSource source,
+            RecordingInputTraceDocument? trace, RecordingReviewDocument document, RecordingReviewExportOptions options,
+            string output, bool hdr, CancellationToken token, IProgress<double> progress)
+        {
+            var executable = FfmpegEncoder.FindExecutable() ??
+                             throw new IOException(UiText.Get("VideoEncoderUnavailable"));
+            if (hdr && !(await VideoRecordingCapabilities.ProbeExternalAsync(executable, token)
+                    .ConfigureAwait(false)).Mp4Hdr)
+                throw new NotSupportedException(UiText.Get("VideoHdrOutputUnavailable"));
+            var framesPerSecond = document.FramesPerSecond;
+            var count = FrameCount(options, framesPerSecond);
+            var mix = options.AudioMix;
+            if (mix.Count == 0 && source.HasAudio)
+                mix = source.NativeAudioTracks > 0
+                    ?
+                    [
+                        .. Enumerable.Range(1, source.NativeAudioTracks).Select(index =>
+                            new RecordingAudioTrackMix(index, false, 1)),
+                    ]
+                    : [.. source.AudioTracks.Select(track => new RecordingAudioTrackMix(track.StreamIndex, false, 1))];
             var hasAudio = mix.Count > 0;
             List<string> arguments =
             [
-                "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-stats_period", "0.1", "-progress", "pipe:1",
-                "-nostats", "-f", "concat", "-safe", "0", "-i", manifest,
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-nostats",
+                "-f", hdr ? "image2pipe" : "rawvideo",
             ];
+            if (hdr) arguments.AddRange(["-vcodec", "png"]);
+            else arguments.AddRange(["-pixel_format", "bgra", "-video_size", $"{source.Width}x{source.Height}"]);
+            arguments.AddRange(["-framerate", framesPerSecond.ToString(CultureInfo.InvariantCulture), "-i", "pipe:0"]);
             if (hasAudio)
             {
                 var start = (long)(options.Start * 1000) / 1000d;
@@ -338,36 +362,31 @@ namespace RitsukageGif.Desktop
 
             arguments.AddRange([
                 "-r", framesPerSecond.ToString(CultureInfo.InvariantCulture), "-fps_mode", "cfr",
-                "-frames:v", frames.Count.ToString(CultureInfo.InvariantCulture),
-                "-t", Number(frames.Count / (double)framesPerSecond), "-f", "mp4", output,
+                "-frames:v", count.ToString(CultureInfo.InvariantCulture),
+                "-t", Number(count / (double)framesPerSecond), "-f", "mp4", output,
             ]);
-            var duration = frames.Count / (double)framesPerSecond;
-            await RecordingReviewProcess.RunAsync(executable, arguments, token, line =>
+            await RecordingReviewProcess.RunAsync(executable, arguments, async stream =>
             {
-                const string prefix = "out_time_us=";
-                if (line.StartsWith(prefix, StringComparison.Ordinal) &&
-                    double.TryParse(line.AsSpan(prefix.Length), NumberStyles.Float, CultureInfo.InvariantCulture,
-                        out var microseconds))
-                    progress?.Report(Math.Clamp(microseconds / 1_000_000 / duration, 0, 1));
-            }).ConfigureAwait(false);
-        }
+                await foreach (var (frame, _) in RenderSamplesAsync(source, trace, document, options, token, progress)
+                                   .ConfigureAwait(false))
+                {
+                    if (!hdr)
+                    {
+                        await stream.WriteAsync(StraightPixels(frame, token), token).ConfigureAwait(false);
+                        continue;
+                    }
 
-        private static async Task<IReadOnlyList<RecordingAudioTrackMix>> ProbeAudioMixAsync(string executable,
-            string input,
-            CancellationToken token)
-        {
-            var probe = Path.Combine(Path.GetDirectoryName(executable)!,
-                OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe");
-            var output = await RecordingReviewProcess.RunAsync(probe,
-                    ["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", input],
-                    token)
-                .ConfigureAwait(false);
-            using var document = JsonDocument.Parse(output);
-            return
-            [
-                .. document.RootElement.GetProperty("streams").EnumerateArray()
-                    .Select(stream => new RecordingAudioTrackMix(stream.GetProperty("index").GetInt32(), false, 1)),
-            ];
+                    if (frame.HdrPixels is not { } linear)
+                        throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
+                    var captured = new CapturedFrame(frame.Width, frame.Height, frame.Width * 8,
+                        CapturePixelFormat.Rgba16FloatScRgb,
+                        linear.AsMemory(0, checked(frame.Width * frame.Height * 8)),
+                        new(true, frame.HdrReferenceWhiteLevel * FrameColorInfo.ScRgbReferenceWhiteNits),
+                        frame.HdrAlphaMode, 0, []);
+                    var png = await HdrImageService.EncodePngAsync(captured, token).ConfigureAwait(false);
+                    await stream.WriteAsync(png, token).ConfigureAwait(false);
+                }
+            }, token).ConfigureAwait(false);
         }
 
         private static void Publish(List<string> staged, IReadOnlyList<string> outputs, string workspace,

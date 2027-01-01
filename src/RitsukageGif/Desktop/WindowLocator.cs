@@ -26,13 +26,15 @@ namespace RitsukageGif.Desktop
                    NativeMethods.GetWindowRect(handle, out bounds) != 0;
         }
 
-        private static bool TryGetClient(nint handle, out PixelRect client)
+        internal static bool TryGetClient(nint handle, out PixelRect client)
         {
             client = default;
             if (GetClientRect(handle, out var rectangle) == 0) return false;
-            var origin = new NativeMethods.Point();
-            if (ClientToScreen(handle, ref origin) == 0) return false;
-            client = new(origin.X, origin.Y, rectangle.Right, rectangle.Bottom);
+            // Map both corners together so mirrored clients and mixed-DPI children use screen coordinates.
+            // Zero is also a valid translation when the client starts at the desktop origin.
+            if (MapWindowPoints(handle, 0, ref rectangle, 2) == 0 && Marshal.GetLastPInvokeError() != 0)
+                return false;
+            client = rectangle.Pixels;
             return true;
         }
 
@@ -56,10 +58,7 @@ namespace RitsukageGif.Desktop
             if (NativeMethods.IsWindowVisible(handle) == 0 || NativeMethods.IsIconic(handle) != 0) return null;
             if (NativeMethods.DwmGetWindowAttribute(handle, 9, out var bounds, 16) != 0 &&
                 NativeMethods.GetWindowRect(handle, out bounds) == 0) return null;
-            if (GetClientRect(handle, out var client) == 0) return null;
-            var origin = new NativeMethods.Point();
-            if (ClientToScreen(handle, ref origin) == 0) return null;
-            return preset.Resolve(bounds.Pixels, new(origin.X, origin.Y, client.Right, client.Bottom));
+            return TryGetClient(handle, out var client) ? preset.Resolve(bounds.Pixels, client) : null;
         }
 
         [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW")]
@@ -71,8 +70,8 @@ namespace RitsukageGif.Desktop
         [LibraryImport("user32.dll")]
         private static partial int GetClientRect(nint window, out NativeMethods.Rect rect);
 
-        [LibraryImport("user32.dll")]
-        private static partial int ClientToScreen(nint window, ref NativeMethods.Point point);
+        [LibraryImport("user32.dll", SetLastError = true)]
+        private static partial int MapWindowPoints(nint from, nint to, ref NativeMethods.Rect rectangle, uint count);
 
         public static unsafe IReadOnlyList<WindowTarget> List()
         {
@@ -108,11 +107,8 @@ namespace RitsukageGif.Desktop
                     if (length == 0) continue;
                     if (NativeMethods.DwmGetWindowAttribute(handle, 9, out var bounds, 16) != 0 &&
                         NativeMethods.GetWindowRect(handle, out bounds) == 0) continue;
-                    if (GetClientRect(handle, out var client) == 0) continue;
-                    var origin = new NativeMethods.Point();
-                    if (ClientToScreen(handle, ref origin) == 0) continue;
-                    result.Add(new(handle, name, new(title, 0, length), bounds.Pixels,
-                        new(origin.X, origin.Y, client.Right, client.Bottom)) { ProcessId = pid });
+                    if (!TryGetClient(handle, out var client)) continue;
+                    result.Add(new(handle, name, new(title, 0, length), bounds.Pixels, client) { ProcessId = pid });
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
                 {

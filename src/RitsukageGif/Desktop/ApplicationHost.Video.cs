@@ -54,8 +54,9 @@ namespace RitsukageGif.Desktop
                     },
                 };
             options.Validate();
-            if (FfmpegEncoder.FindExecutable() is null)
-                throw new FfmpegDependencyException(UiText.Get("FfmpegMissing"));
+            if (!NativeVideoWriter.CanRecord(options.Container, options.ColorMode, systemAudio || microphone)
+                && FfmpegEncoder.FindExecutable() is null)
+                throw new NotSupportedException(UiText.Get("VideoEncoderUnavailable"));
             if ((systemAudio || microphone) && !AudioCaptureBackend.IsSupported)
                 throw new PlatformNotSupportedException(UiText.Get("VideoAudioUnavailable"));
             _presets.PrepareVideoRecording();

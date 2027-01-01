@@ -25,6 +25,18 @@ namespace RitsukageGif.Desktop
 
         public static PinnedImageContent Decode(ReadOnlyMemory<byte> encoded, CancellationToken token = default)
         {
+            return DecodeCore(encoded, null, null, token);
+        }
+
+        internal static PinnedImageContent DecodeForEditor(byte[] encoded, CancellationToken token,
+            Action<int?>? progress = null)
+        {
+            return DecodeCore(encoded, encoded, progress, token);
+        }
+
+        private static PinnedImageContent DecodeCore(ReadOnlyMemory<byte> encoded, byte[]? editorSource,
+            Action<int?>? report, CancellationToken token)
+        {
             if (encoded.IsEmpty || encoded.Length > MaximumEncodedBytes)
                 throw new ArgumentOutOfRangeException(nameof(encoded));
             token.ThrowIfCancellationRequested();
@@ -32,7 +44,7 @@ namespace RitsukageGif.Desktop
             AnimationPinMetadata? animation = null;
             if (MayAnimate(encoded.Span))
             {
-                animationEncoded = encoded.ToArray();
+                animationEncoded = editorSource ?? encoded.ToArray();
                 animation = AnimationPinMetadata.Read(animationEncoded, token);
                 if (animation is not null)
                     AnimationPinDecoder.ValidateGeometry(animation, animationEncoded.LongLength);
@@ -40,7 +52,7 @@ namespace RitsukageGif.Desktop
 
             try
             {
-                if (TryDecodeHdr(encoded, token) is { } hdr)
+                if (TryDecodeHdr(encoded, editorSource, token) is { } hdr)
                     return AttachAnimation(hdr, animationEncoded, animation, token);
             }
             catch (MagickException) when (token.IsCancellationRequested)
@@ -49,7 +61,12 @@ namespace RitsukageGif.Desktop
             }
 
             using var image = new MagickImage();
-            image.Progress += (_, progress) => progress.Cancel = token.IsCancellationRequested;
+            image.Progress += (_, progress) =>
+            {
+                progress.Cancel = token.IsCancellationRequested;
+                if (report is not null && progress.Origin?.StartsWith("Load/Image", StringComparison.Ordinal) == true)
+                    report(progress.Progress.ToInt32());
+            };
             var settings = new MagickReadSettings { FrameCount = 1 };
             try
             {
@@ -57,6 +74,8 @@ namespace RitsukageGif.Desktop
                 ValidateSize(image);
                 token.ThrowIfCancellationRequested();
                 image.Read(encoded.Span, settings);
+                report?.Invoke(null);
+                token.ThrowIfCancellationRequested();
                 var preservePng = image is
                     { Format: MagickFormat.Png, Orientation: Orientation.Undefined or Orientation.TopLeft };
                 image.AutoOrient();
@@ -68,9 +87,17 @@ namespace RitsukageGif.Desktop
                 image.ColorSpace = ColorSpace.sRGB;
                 var width = checked((int)image.Width);
                 var height = checked((int)image.Height);
-                var png = preservePng ? encoded.ToArray() : image.ToByteArray(MagickFormat.Png);
+                var png = preservePng ? editorSource ?? encoded.ToArray() : image.ToByteArray(MagickFormat.Png);
                 var sdrPng = preservePng && hasColorProfile ? image.ToByteArray(MagickFormat.Png) : null;
                 var pixels = image.ToByteArray(MagickFormat.Bgra);
+                token.ThrowIfCancellationRequested();
+                if (editorSource is not null)
+                {
+                    if (animation?.Extension == ".png")
+                        png = PngImageCodec.Encode(PngImageCodec.Decode(png, token), token);
+                    return new(png, width, height, pixels, []) { SdrPng = sdrPng };
+                }
+
                 var scale = Math.Min(1, 2048d / Math.Max(width, height));
                 if (scale < 1)
                     image.Resize(new MagickGeometry((uint)Math.Max(1, Math.Round(width * scale)),

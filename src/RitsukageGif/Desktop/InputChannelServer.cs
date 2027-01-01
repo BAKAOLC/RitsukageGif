@@ -44,8 +44,8 @@ namespace RitsukageGif.Desktop
                                                 options.Height > 16384 ||
                                                 (long)options.Width * options.Height * 4 > 64L * 1024 * 1024)))
                 throw new ArgumentException(UiText.Get("InvalidRecording"));
-            if (options.Format == "mpegts" && FfmpegEncoder.FindExecutable() is null)
-                throw new FileNotFoundException(UiText.Get("FfmpegMissing"));
+            if (options.Format == "mpegts" && !NativeTransport.Available && FfmpegEncoder.FindExecutable() is null)
+                throw new NotSupportedException(UiText.Get("VideoDecoderUnavailable"));
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
@@ -238,7 +238,7 @@ namespace RitsukageGif.Desktop
             }
         }
 
-        private byte[] RentPayload(int size)
+        private int ReservePayload(int size)
         {
             var reservation = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, size));
             if (Interlocked.Add(ref _incomingBytes, reservation) > 128L * 1024 * 1024)
@@ -247,6 +247,12 @@ namespace RitsukageGif.Desktop
                 throw new InvalidDataException(UiText.Get("MemoryLimit"));
             }
 
+            return reservation;
+        }
+
+        private byte[] RentPayload(int size)
+        {
+            var reservation = ReservePayload(size);
             try
             {
                 return ArrayPool<byte>.Shared.Rent(reservation);

@@ -28,26 +28,25 @@ namespace RitsukageGif.Desktop
             Notify();
         }
 
+        private PresetEditorWindow GetOrCreateEditor()
+        {
+            if (_editor is not null) return _editor;
+            _editor = new(this);
+            _editor.Closed += (_, _) => _editor = null;
+            return _editor;
+        }
+
         internal async Task OpenSettingsEditorAsync(Window owner, string file)
         {
-            var editor = _editor;
-            if (editor is null)
-            {
-                editor = new(this, file);
-                _editor = editor;
-                editor.Closed += (_, _) => _editor = null;
-            }
-            else
-            {
-                await editor.OpenLocationAsync(file);
-            }
-
-            if (IsClosing || !ReferenceEquals(_editor, editor)) return;
+            if (IsClosing) return;
+            var editor = GetOrCreateEditor();
             editor.SetSettingsMode(true);
             if (editor.IsVisible) editor.Hide();
             try
             {
-                await editor.ShowDialog(owner);
+                var dialog = editor.ShowDialog(owner);
+                await editor.OpenSettingsDocumentAsync(file);
+                await dialog;
             }
             finally
             {
@@ -81,30 +80,18 @@ namespace RitsukageGif.Desktop
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _hostCancellation.Token);
             token = lifetime.Token;
             token.ThrowIfCancellationRequested();
-            var initialText = _editor is null && file is not null && !Directory.Exists(file)
-                ? await PresetEditorWindow.ReadEditorFileAsync(file, token)
-                : null;
-            token.ThrowIfCancellationRequested();
-            if (_editor is { } existing)
-            {
-                if (file is not null) await existing.OpenLocationAsync(file, initialText, token);
-                token.ThrowIfCancellationRequested();
-                if (IsClosing || !ReferenceEquals(_editor, existing)) return;
-                existing.Show();
-                existing.Activate();
-                return;
-            }
-
-            _editor = new(this, file, initialText);
-            _editor.Closed += (_, _) => _editor = null;
-            _editor.Show();
+            var editor = GetOrCreateEditor();
+            if (editor.IsVisible) editor.Activate();
+            else editor.Show();
+            if (file is not null) await editor.OpenLocationAsync(file, token);
         }
 
-        internal void StartScript(string file, string name, PresetDebugger debugger)
+        internal void StartScript(string file, string name, PresetDebugger debugger,
+            IReadOnlyList<WindowPreset>? loadedPresets = null)
         {
             if (IsBusy || IsSelecting || IsConfiguring || IsClosing)
                 throw new InvalidOperationException(UiText.Get("CommandNotReady"));
-            var presets = PresetCatalog.Load([file]);
+            var presets = loadedPresets ?? PresetCatalog.Load([file]);
             var preset = string.IsNullOrEmpty(name) ? presets[0] : presets.Single(p => p.Name == name);
             debugger.DefaultSource = Path.GetFullPath(file);
             ActivatePreset(preset, debugger);

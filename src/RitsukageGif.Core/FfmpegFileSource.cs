@@ -10,15 +10,10 @@ namespace RitsukageGif.Core
     public sealed class FfmpegFileSource : IDisposable
     {
         private readonly SemaphoreSlim _access = new(1);
-        private readonly double _estimatedDuration;
-        private readonly FfmpegFrameColor _color;
         private readonly int _decodeWidth, _decodeHeight;
-        private readonly string _executable;
-        private readonly double _fallbackDuration;
-        private readonly string _input;
+        private readonly FfmpegFileInfo? _info;
         private readonly CancellationTokenSource _lifetime = new();
-        private readonly double _seekBase;
-        private readonly double _startTime;
+        private readonly NativeVideoReader? _native;
         private FfmpegVideoFrame? _current;
         private double _decodeStart;
         private CancellationTokenSource _decoderStop = null!;
@@ -29,27 +24,26 @@ namespace RitsukageGif.Core
         private FfmpegVideoFrame? _next;
         private Task _reader = Task.CompletedTask;
 
-        private FfmpegFileSource(string executable, string input, int width, int height, double fallbackDuration,
-            double startTime, double seekBase, double estimatedDuration, FfmpegFrameColor color, int sourceWidth,
-            int sourceHeight)
+        private FfmpegFileSource(FfmpegFileInfo info, int width, int height)
         {
-            _executable = executable;
-            _color = color;
-            _decodeWidth = color.IsHdr ? sourceWidth : width;
-            _decodeHeight = color.IsHdr ? sourceHeight : height;
-            _input = input;
             Width = width;
             Height = height;
-            _fallbackDuration = fallbackDuration;
-            _startTime = startTime;
-            _seekBase = seekBase;
-            _estimatedDuration = estimatedDuration;
+            _info = info;
+            _decodeWidth = info.Color.IsHdr ? info.Width : width;
+            _decodeHeight = info.Color.IsHdr ? info.Height : height;
             StartDecoder();
+        }
+
+        private FfmpegFileSource(NativeVideoReader native, int width, int height)
+        {
+            Width = width;
+            Height = height;
+            _native = native;
         }
 
         public int Width { get; }
         public int Height { get; }
-        public bool IsHdrSource => _color.IsHdr;
+        public bool IsHdrSource => _native?.IsHdr ?? _info!.Color.IsHdr;
 
         public void Dispose()
         {
@@ -57,13 +51,54 @@ namespace RitsukageGif.Core
             _lifetime.Cancel();
             _access.Wait();
             _reader.GetAwaiter().GetResult();
-            _decoderStop.Dispose();
+            if (_native is null) _decoderStop.Dispose();
+            else _native.Dispose();
             _lifetime.Dispose();
             _access.Dispose();
         }
 
         public static async Task<FfmpegFileSource> CreateAsync(FfmpegInputOptions options,
             CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!options.Live && File.Exists(options.Input))
+            {
+                var reader = await Task.Run(() => NativeVideoReader.TryOpen(options.Input), token)
+                    .ConfigureAwait(false);
+                if (reader is not null)
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var width = options.Width == 0 ? reader.Width : options.Width;
+                        var height = options.Height == 0 ? reader.Height : options.Height;
+                        ValidateSize(width, height);
+                        return new(reader, width, height);
+                    }
+                    catch
+                    {
+                        reader.Dispose();
+                        throw;
+                    }
+            }
+
+            var info = await ProbeAsync(options.Input, token).ConfigureAwait(false);
+            return Create(info, options.Width == 0 ? info.Width : options.Width,
+                options.Height == 0 ? info.Height : options.Height);
+        }
+
+        public static FfmpegFileSource Create(FfmpegFileInfo info, int width, int height)
+        {
+            ValidateSize(width, height);
+            return new(info, width, height);
+        }
+
+        private static void ValidateSize(int width, int height)
+        {
+            if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || (long)width * height > 33554432)
+                throw new ArgumentOutOfRangeException(nameof(width));
+        }
+
+        public static async Task<FfmpegFileInfo> ProbeAsync(string path, CancellationToken token)
         {
             var executable = FfmpegEncoder.FindExecutable()
                              ?? throw new FfmpegDependencyException(UiText.Get("FfmpegMissing"));
@@ -76,10 +111,9 @@ namespace RitsukageGif.Core
             process.StartInfo = FfmpegInputSource.StartInfo(probe);
             foreach (var argument in new[]
                      {
-                         "-v", "error", "-select_streams", "v:0", "-show_entries",
-                         "stream=width,height,avg_frame_rate,start_time,duration,color_transfer,color_primaries,color_space,pix_fmt:stream_tags:format=start_time,duration",
-                         "-of",
-                         "json", "-i", options.Input,
+                         "-v", "error", "-show_entries",
+                         "stream=index,codec_type,width,height,avg_frame_rate,start_time,duration,color_transfer,color_primaries,color_space,pix_fmt:stream_tags=rg_source_kind,rg_pixel_encoding,rg_alpha_mode,RG_SOURCE_KIND,RG_PIXEL_ENCODING,RG_ALPHA_MODE:format=start_time,duration",
+                         "-of", "json", "-i", path,
                      }) process.StartInfo.ArgumentList.Add(argument);
             process.Start();
             await using var registration =
@@ -87,19 +121,19 @@ namespace RitsukageGif.Core
             var errors = FfmpegInputSource.DrainAsync(process.StandardError, timeout.Token);
             try
             {
-                var output = await FfmpegInputSource.DrainAsync(process.StandardOutput, timeout.Token)
+                var output = await process.StandardOutput.ReadToEndAsync(timeout.Token)
                     .ConfigureAwait(false);
                 await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
                 var detail = await errors.ConfigureAwait(false);
                 if (process.ExitCode != 0) throw new IOException(detail);
                 using var document = JsonDocument.Parse(output);
                 var streams = document.RootElement.GetProperty("streams");
-                if (streams.GetArrayLength() == 0) throw new InvalidDataException();
-                var stream = streams[0];
-                var width = options.Width == 0 ? stream.GetProperty("width").GetInt32() : options.Width;
-                var height = options.Height == 0 ? stream.GetProperty("height").GetInt32() : options.Height;
-                if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || (long)width * height > 33554432)
-                    throw new ArgumentOutOfRangeException(nameof(options));
+                var stream = streams.EnumerateArray().FirstOrDefault(item =>
+                    item.GetProperty("codec_type").GetString() == "video");
+                if (stream.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException();
+                var tracks = streams.EnumerateArray()
+                    .Where(item => item.GetProperty("codec_type").GetString() == "audio")
+                    .Select(item => (item.GetProperty("index").GetInt32(), AudioKind(item))).ToArray();
                 var fallback = 0.04;
                 if (stream.TryGetProperty("avg_frame_rate", out var rate))
                 {
@@ -115,9 +149,9 @@ namespace RitsukageGif.Core
                 var seekBase = startTime - JsonNumber(format, "start_time");
                 var duration = JsonNumber(stream, "duration");
                 if (duration <= 0) duration = Math.Max(0, JsonNumber(format, "duration") - Math.Max(0, startTime));
-                return new(executable, options.Input, width, height, fallback, startTime, seekBase,
-                    duration, FfmpegFrameColor.Read(stream), stream.GetProperty("width").GetInt32(),
-                    stream.GetProperty("height").GetInt32());
+                return new(executable, path, stream.GetProperty("width").GetInt32(),
+                    stream.GetProperty("height").GetInt32(), fallback, startTime, seekBase, duration,
+                    FfmpegFrameColor.Read(stream), tracks);
             }
             finally
             {
@@ -132,33 +166,59 @@ namespace RitsukageGif.Core
             }
         }
 
+        private static VideoAudioTrackKind AudioKind(JsonElement stream)
+        {
+            if (!stream.TryGetProperty("tags", out var tags)) return VideoAudioTrackKind.Other;
+            var kind = tags.EnumerateObject()
+                .Where(tag => tag.Name.Equals("rg_source_kind", StringComparison.OrdinalIgnoreCase))
+                .Select(tag => tag.Value.GetString()).FirstOrDefault();
+            return kind switch
+            {
+                "system-audio" => VideoAudioTrackKind.SystemAudio,
+                "microphone" => VideoAudioTrackKind.Microphone,
+                _ => VideoAudioTrackKind.Other,
+            };
+        }
+
         public async Task<byte[]?> FrameAtAsync(double position, bool loop, bool holdLast,
             CancellationToken token = default)
         {
-            var frame = await FrameAtCoreAsync(position, loop, holdLast, token).ConfigureAwait(false);
-            return frame is null
-                ? null
-                : CapturedFramePixels.ToStraightBgra(new(Width, Height, Width * 4,
-                    CapturePixelFormat.Bgra8Srgb, (byte[])frame.Pixels.Clone(), new(IsHdrSource), frame.AlphaMode, 0,
-                    []), token);
+            var frame = await FrameAtCoreAsync(position, loop, holdLast, false, token).ConfigureAwait(false);
+            if (_native is not null) return frame?.Pixels;
+            if (frame is null) return null;
+            return frame.AlphaMode == CaptureAlphaMode.Straight
+                ? (byte[])frame.Pixels.Clone()
+                : CapturedFramePixels.ToStraightBgra(new(Width, Height, Width * 4, CapturePixelFormat.Bgra8Srgb,
+                    frame.Pixels, new(IsHdrSource), frame.AlphaMode, 0, []), token);
         }
 
         public async Task<CapturedFrameSet?> FrameAtPlanesAsync(double position, bool loop, bool holdLast,
             CancellationToken token = default)
         {
-            var frame = await FrameAtCoreAsync(position, loop, holdLast, token).ConfigureAwait(false);
+            var frame = await FrameAtCoreAsync(position, loop, holdLast, true, token).ConfigureAwait(false);
             if (frame is null) return null;
-            var pixels = (byte[])frame.Pixels.Clone();
-            if (frame.AlphaMode != CaptureAlphaMode.Premultiplied)
+            // Decoder buffers are immutable and CapturedFrame exposes them as ReadOnlyMemory.
+            var pixels = frame.Pixels;
+            // ReSharper disable once SwitchStatementHandlesSomeKnownEnumValuesWithDefault
+            switch (frame.AlphaMode)
             {
-                pixels = CapturedFramePixels.ToStraightBgra(new(Width, Height, Width * 4,
-                    CapturePixelFormat.Bgra8Srgb, pixels, new(IsHdrSource), frame.AlphaMode, 0, []), token);
-                for (var offset = 0; offset < pixels.Length; offset += 4)
-                {
-                    var alpha = pixels[offset + 3];
-                    for (var channel = 0; channel < 3; channel++)
-                        pixels[offset + channel] = (byte)((pixels[offset + channel] * alpha + 127) / 255);
-                }
+                case CaptureAlphaMode.Premultiplied:
+                    break;
+                case CaptureAlphaMode.Straight:
+                    for (var offset = 0; offset < pixels.Length; offset += 4)
+                    {
+                        if (pixels[offset + 3] == 255) continue;
+                        if (ReferenceEquals(pixels, frame.Pixels)) pixels = (byte[])pixels.Clone();
+                        var alpha = pixels[offset + 3];
+                        for (var channel = 0; channel < 3; channel++)
+                            pixels[offset + channel] = (byte)((pixels[offset + channel] * alpha + 127) / 255);
+                    }
+
+                    break;
+                case CaptureAlphaMode.Opaque:
+                    pixels = CapturedFramePixels.ToStraightBgra(new(Width, Height, Width * 4,
+                        CapturePixelFormat.Bgra8Srgb, pixels, new(IsHdrSource), frame.AlphaMode, 0, []), token);
+                    break;
             }
 
             var sdr = new CapturedFrame(Width, Height, Width * 4, CapturePixelFormat.Bgra8Srgb, pixels,
@@ -166,13 +226,14 @@ namespace RitsukageGif.Core
             var hdr = frame.HdrPixels is null
                 ? null
                 : new CapturedFrame(Width, Height, Width * 8,
-                    CapturePixelFormat.Rgba16FloatScRgb, (byte[])frame.HdrPixels.Clone(), new(true), _color.Alpha, 0,
+                    CapturePixelFormat.Rgba16FloatScRgb, frame.HdrPixels, new(true),
+                    _info?.Color.Alpha ?? CaptureAlphaMode.Opaque, 0,
                     []);
             return new(sdr, hdr, Stopwatch.GetTimestamp());
         }
 
         private async Task<FfmpegVideoFrame?> FrameAtCoreAsync(double position, bool loop, bool holdLast,
-            CancellationToken token = default)
+            bool includeHdr, CancellationToken token)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if (!double.IsFinite(position) || position < 0) throw new ArgumentOutOfRangeException(nameof(position));
@@ -181,6 +242,21 @@ namespace RitsukageGif.Core
             await _access.WaitAsync(timeout.Token).ConfigureAwait(false);
             try
             {
+                if (_native is not null)
+                {
+                    if (_native.Duration > 0 && position >= _native.Duration)
+                    {
+                        if (loop) position %= _native.Duration;
+                        else if (holdLast) position = Math.Max(0, _native.Duration - .001);
+                        else return null;
+                    }
+
+                    var pixels = new byte[checked(Width * Height * 4)];
+                    var linear = includeHdr && IsHdrSource ? new byte[checked(Width * Height * 8)] : null;
+                    _native.ReadFrame(position, Width, Height, pixels, linear, timeout.Token);
+                    return new(position, 0, pixels, linear, CaptureAlphaMode.Premultiplied);
+                }
+
                 switch (loop)
                 {
                     case true when _duration > 0: position %= _duration; break;
@@ -191,7 +267,7 @@ namespace RitsukageGif.Core
                 if ((_current is not null && position < _current.Time)
                     || position - (_current?.Time ?? 0) > 5)
                 {
-                    var end = _duration > 0 ? _duration : _estimatedDuration;
+                    var end = _duration > 0 ? _duration : _info!.Duration;
                     var seek = end > 0 ? Math.Min(position, Math.Max(0, end - 1)) : position;
                     await RestartAsync(seek).ConfigureAwait(false);
                 }
@@ -239,7 +315,7 @@ namespace RitsukageGif.Core
             _ended = true;
             if (_current is not null)
                 _duration = _current.Time + (_current.Duration > 0 ? _current.Duration
-                    : _estimatedDuration > _current.Time ? _estimatedDuration - _current.Time : _fallbackDuration);
+                    : _info!.Duration > _current.Time ? _info.Duration - _current.Time : _info.FrameDuration);
             return null;
         }
 
@@ -267,16 +343,18 @@ namespace RitsukageGif.Core
 
         private async Task DecodeAsync(ChannelWriter<FfmpegVideoFrame> frames, double position, CancellationToken token)
         {
+            var info = _info!;
             var times = Channel.CreateBounded<(double Time, double Duration)>(16);
             using var process = new Process();
-            process.StartInfo = FfmpegInputSource.StartInfo(_executable);
+            process.StartInfo = FfmpegInputSource.StartInfo(info.Executable);
             foreach (var argument in new[]
                      {
                          "-hide_banner", "-nostats", "-loglevel", "info", "-nostdin", "-copyts",
                          "-noaccurate_seek", "-ss",
-                         Math.Max(0, position + _seekBase).ToString("R", CultureInfo.InvariantCulture), "-i", _input,
+                         Math.Max(0, position + info.SeekBase).ToString("R", CultureInfo.InvariantCulture), "-i",
+                         info.Path,
                          "-map", "0:v:0", "-an", "-sn", "-dn", "-vf",
-                         $"scale={_decodeWidth}:{_decodeHeight}:in_color_matrix={(_color.Matrix.StartsWith("bt2020", StringComparison.Ordinal) ? "bt2020" : "auto")},setpts=PTS-({_startTime.ToString("R", CultureInfo.InvariantCulture)})/TB,showinfo=checksum=0",
+                         $"scale={_decodeWidth}:{_decodeHeight}:in_color_matrix={(info.Color.Matrix.StartsWith("bt2020", StringComparison.Ordinal) ? "bt2020" : "auto")},setpts=PTS-({info.StartTime.ToString("R", CultureInfo.InvariantCulture)})/TB,showinfo=checksum=0",
                          "-fps_mode", "passthrough", "-pix_fmt", IsHdrSource ? "rgba64le" : "bgra", "-f", "rawvideo",
                          "pipe:1",
                      })
@@ -306,10 +384,10 @@ namespace RitsukageGif.Core
                     if (read != pixels.Length) throw new EndOfStreamException();
                     var timing = await times.Reader.ReadAsync(token).ConfigureAwait(false);
                     byte[]? hdrPixels = null;
-                    var alpha = _color.Alpha;
+                    var alpha = info.Color.Alpha;
                     if (IsHdrSource)
                     {
-                        hdrPixels = _color.DecodeLinear(pixels, _decodeWidth, _decodeHeight, Width, Height, token);
+                        hdrPixels = info.Color.DecodeLinear(pixels, _decodeWidth, _decodeHeight, Width, Height, token);
                         var hdrFrame = new CapturedFrame(Width, Height, Width * 8,
                             CapturePixelFormat.Rgba16FloatScRgb, hdrPixels, new(true), alpha, 0, []);
                         var mapped = HdrToneMapping.Map(hdrFrame, token: token);

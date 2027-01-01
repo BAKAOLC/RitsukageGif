@@ -258,7 +258,7 @@ namespace RitsukageGif.Desktop
             Add(new Style(s =>
             {
                 var button = s.OfType<Window>().Class("main-window").Descendant().OfType<Button>()
-                    .Not(x => x.Class("primary")).Not(x => x.Class("link")).Not(x => x.Class("recording"));
+                    .Not(x => x.Class("primary")).Not(x => x.Class("recording"));
                 if (state is not null) button = button.Class(state);
                 return button.Template().OfType<ContentPresenter>().Name("PART_ContentPresenter");
             })

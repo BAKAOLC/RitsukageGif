@@ -10,6 +10,7 @@ namespace RitsukageGif.Desktop
         private readonly HashSet<ScreenshotAnnotationSession> _serviceSessions = [];
         private bool _documentChanging;
         private ImageEditorHistoryStore? _historyStore;
+        private bool _originalHistoryTrimmed;
         private bool _retainDocumentPreview;
         private bool _servicesConnected;
         private ImageEditorHistoryStore HistoryStore => _historyStore ??= new();
@@ -48,6 +49,7 @@ namespace RitsukageGif.Desktop
                     RetainedHistoryAssetBytes() > ScreenshotAnnotationSession.ImageHistoryAssetBudget))
             {
                 var list = _documentUndo.Count > 0 ? _documentUndo : _documentRedo;
+                if (_documentUndo.Count > 0) _originalHistoryTrimmed = true;
                 var oldest = list[0];
                 list.RemoveAt(0);
                 ReleaseHistoryState(oldest);
@@ -63,14 +65,26 @@ namespace RitsukageGif.Desktop
                     (image.Encoded?.LongLength ?? 0));
         }
 
-        private async Task ApplyStripAsync()
+        private Task ApplyStripAsync()
         {
             if (_closed || _outputBusy || _documentChanging || _strip.Axis is not { } axis ||
-                !_strip.HasSelection) return;
+                !HasStripSelection) return Task.CompletedTask;
             var start = _strip.FirstPixel;
             var count = _strip.PixelCount;
             var extent = axis == ImageStripAxis.Rows ? _sourceBounds.Height : _sourceBounds.Width;
-            if (count <= 0 || count >= extent) return;
+            PixelRect? crop = IsCropping
+                ? new(_cropColumns.FirstPixel, start, _cropColumns.PixelCount, count)
+                : null;
+            if (crop == _sourceBounds || (crop is null && (count <= 0 || count >= extent))) return Task.CompletedTask;
+            return TransformDocumentAsync((png, hdr, token) => crop is { } region
+                ? new(PngImageCodec.Crop(png, region, token), CropHdr(hdr, region, token))
+                : ImageStripService.Delete(png, hdr, axis, start, count, token));
+        }
+
+        private async Task TransformDocumentAsync(
+            Func<byte[], CapturedFrame?, CancellationToken, ImageStripResult> transform)
+        {
+            if (_closed || _outputBusy || Session.IsBusy || Session.IsDrawing) return;
             BeginDocumentTransition();
             ImageEditorStoredDocument? backup = null;
             ScreenshotAnnotationSession? nextSession = null;
@@ -85,8 +99,8 @@ namespace RitsukageGif.Desktop
                 var hdr = _hdrSource;
                 if (hdr is not null && Session.HasAnnotations)
                     hdr = await Session.ComposeHdrAsync(_sourceBounds, hdr, token: token);
-                var result = await Task.Run(() => ImageStripService.Delete(png, hdr, axis, start, count, token), token);
-                var image = await Task.Run(() => PinnedImageContent.Decode(result.Png, token), token);
+                var result = await Task.Run(() => transform(png, hdr, token), token);
+                var image = await Task.Run(() => PinnedImageContent.DecodeForEditor(result.Png, token), token);
                 token.ThrowIfCancellationRequested();
                 nextSession = Session.CreateImageDocumentSession();
                 var view = await PrepareDocumentViewAsync(image, result.Hdr, nextSession, token);
@@ -101,7 +115,7 @@ namespace RitsukageGif.Desktop
                 nextSession = null;
                 TrimDocumentHistory();
                 Logger.ZLogInformation(
-                    $"Image editor strip deleted. Axis={axis.ToString()} First={start} Count={count} Width={image.Width} Height={image.Height}");
+                    $"Image transform applied. Width={image.Width} Height={image.Height}");
             }
             finally
             {
@@ -127,7 +141,7 @@ namespace RitsukageGif.Desktop
                 await _previewGate.WaitAsync(token);
                 entered = true;
                 var result = await HistoryStore.ReadAsync(target.Stored, token);
-                var image = await Task.Run(() => PinnedImageContent.Decode(result.Png, token), token);
+                var image = await Task.Run(() => PinnedImageContent.DecodeForEditor(result.Png, token), token);
                 backup = await HistoryStore.WriteAsync(_sourcePng, _hdrSource, token);
                 token.ThrowIfCancellationRequested();
                 target.Session.RestoreImageDocumentControls(Session);
@@ -161,6 +175,7 @@ namespace RitsukageGif.Desktop
             _outputBusy = true;
             _documentChanging = true;
             Session.SetExportState(true);
+            _inspector.IsEnabled = false;
             _previewWork?.Cancel();
             _hdrPreviewWork?.Cancel();
             RefreshDocumentButtons();

@@ -35,7 +35,7 @@ namespace RitsukageGif.Desktop
                 {
                     Columns = layout.Columns, Rows = layout.Rows,
                 }),
-                ItemTemplate = new FuncDataTemplate<PinnedFileDisplayEntry>((entry, _) =>
+                ItemTemplate = ListItemTemplate.Create<PinnedFileDisplayEntry>(entry =>
                     CreateFileDisplayItem(entry, automatic, automatic ? _zoom : imageScale)),
             };
         }

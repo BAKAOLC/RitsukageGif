@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -15,25 +16,26 @@ namespace RitsukageGif.Desktop
         private static readonly ILogger Logger = LogHub.GetLogger("Desktop.AnimationEditor");
 
         private readonly Button _cancel = new()
-            { [!ContentProperty] = LiveText.Resource("CancelProcessing"), IsVisible = false };
+            { [!ContentProperty] = LiveText.Resource("CancelProcessing"), IsCancel = true, IsVisible = false };
 
         private readonly AnimationEditorCanvas _canvas = new();
-        private readonly CompactNumberInput _delay = Number(100, 1, 3600000);
-        private readonly Grid _editing = new() { RowDefinitions = new("Auto,*,Auto,Auto") };
-        private readonly ListBox _frames = new() { SelectionMode = SelectionMode.Multiple, Height = 94 };
+        private readonly CompactNumberInput _delay = Number(100, 1, 86400000);
+        private readonly Grid _editing = new() { RowDefinitions = new("Auto,*,Auto") };
+        private readonly ListBox _frames = new() { SelectionMode = SelectionMode.Multiple, Height = 100 };
         private readonly CompactNumberInput _height = Number(480, 1, 16384);
         private readonly CancellationTokenSource _lifetime = new();
 
         private readonly CompactNumberInput _loops = Number(0, 0, 65535);
         private readonly Stopwatch _playClock = new();
         private readonly DispatcherTimer _playback = new();
-        private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
+        private readonly TextBlock _status = new();
         private readonly CompactNumberInput _width = Number(640, 1, 16384);
         private bool _dirty, _allowClose, _confirming, _refreshing;
         private int _displayedFrame;
         private string? _displayedPath;
 
         private AnimationEditDocument? _document;
+        private Task _documentCleanup = Task.CompletedTask;
         private Task _frameLoad = Task.CompletedTask;
         private int _frameLoadVersion;
         private double _nextFrameAt;
@@ -45,37 +47,42 @@ namespace RitsukageGif.Desktop
             ConfigureTypography();
             Foreground = AppTheme.Ink;
             Title = UiText.Get("AnimationEditorTitle");
-            Width = 1280;
-            Height = 800;
-            MinWidth = 1280;
-            MinHeight = 720;
+            EditorWindowLayout.Initialize(this);
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             Background = AppTheme.Workspace;
             _editing.Children.Add(BuildRibbon());
             var body = _body;
-            body.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.Parse("#20232A")), BorderBrush = AppTheme.Outline,
-                BorderThickness = new(1), CornerRadius = new(6), ClipToBounds = true, Child = _canvas,
-            });
+            body.Children.Add(_canvas);
             var properties = BuildProperties();
             _sidebar = properties;
+            SetPropertiesVisible(false);
             Grid.SetColumn(properties, 1);
             body.Children.Add(properties);
             Grid.SetRow(body, 1);
             _editing.Children.Add(body);
-            _frames.ItemTemplate = new FuncDataTemplate<int>((index, _) =>
+            _frames.ItemTemplate = ListItemTemplate.Create<int>(index =>
             {
-                var panel = new StackPanel { Width = 82, Margin = new(3), Spacing = 3 };
+                var panel = new StackPanel { Width = 86, Margin = new(3), Spacing = 4 };
                 if (_document is { } document && index < document.Frames.Count)
                 {
                     var frame = document.Frames[index];
                     panel.Children.Add(new AnimationEditorThumbnail(frame.Path, _thumbnailCache));
-                    panel.Children.Add(new TextBlock
+                    var caption = new Grid { ColumnDefinitions = new("*,Auto") };
+                    var number = new TextBlock
                     {
-                        Text = $"{index + 1} · {frame.DelayMs} ms", Classes = { "editor-caption" },
-                        TextAlignment = TextAlignment.Center,
-                    });
+                        Text = (index + 1).ToString(), Classes = { "editor-caption" },
+                        TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeight.SemiBold,
+                    };
+                    var delay = new TextBlock
+                    {
+                        Text = $"{frame.DelayMs} ms", Classes = { "editor-caption" },
+                        Foreground = AppTheme.Muted, TextAlignment = TextAlignment.Right,
+                    };
+                    Grid.SetColumn(delay, 1);
+                    caption.Children.Add(number);
+                    caption.Children.Add(delay);
+                    panel.Children.Add(caption);
+                    ToolTip.SetTip(panel, $"{index + 1}  ·  {frame.DelayMs} ms");
                 }
 
                 return panel;
@@ -86,30 +93,29 @@ namespace RitsukageGif.Desktop
             ScrollViewer.SetVerticalScrollBarVisibility(_frames, ScrollBarVisibility.Disabled);
             _frames.SelectionChanged += (_, _) =>
             {
-                if (!_refreshing) ShowFrame();
+                if (_refreshing) return;
+                _rangeAnchor = null;
+                ShowFrame();
             };
             _frames.Classes.Add("animation-timeline");
-            _frames.Margin = new(8, 6);
+            _frames.Padding = new(5, 4);
             _frames.Background = AppTheme.Surface;
             _frames.BorderBrush = AppTheme.Outline;
-            _frames.BorderThickness = new(1);
-            _frames.CornerRadius = new(6);
+            _frames.BorderThickness = new(0, 1, 0, 0);
+            _frames.CornerRadius = new(0);
             Grid.SetRow(_frames, 2);
             _editing.Children.Add(_frames);
-            var frameTools = BuildTransport();
-            Grid.SetRow(frameTools, 3);
-            _editing.Children.Add(frameTools);
             _frames.ContextMenu = BuildFrameMenu();
             var root = new Grid { RowDefinitions = new("*,Auto") };
             root.Children.Add(_editing);
-            var bottom = new DockPanel { Margin = new(10, 2, 10, 8) };
-            DockPanel.SetDock(_cancel, Dock.Right);
-            bottom.Children.Add(_cancel);
-            bottom.Children.Add(_status);
+            var bottom = BuildTransport();
             Grid.SetRow(bottom, 1);
             root.Children.Add(bottom);
             Content = root;
-            _cancel.Click += (_, _) => _operation?.Cancel();
+            DragDrop.SetAllowDrop(this, true);
+            AddHandler(DragDrop.DragOverEvent, HandleDrag);
+            AddHandler(DragDrop.DropEvent, HandleDrop);
+            _cancel.Click += async (_, _) => await CancelOperationAsync();
             _format.SelectionChanged += (_, _) => UpdateExportOptions();
             _playback.Tick += (_, _) => AdvancePlayback();
             Closing += OnClosing;
@@ -123,17 +129,18 @@ namespace RitsukageGif.Desktop
                 _playback.Stop();
                 _canvas.Dispose();
                 _thumbnailCache.Dispose();
-                _document?.Dispose();
+                ReleaseDocument(_document);
+                _document = null;
             };
             Opened += Initialize;
             UiText.LanguageChanged += RefreshLanguage;
             AddHandler(KeyDownEvent, HandleEditorKeyDown,
                 RoutingStrategies.Tunnel);
-            _frames.PointerPressed += (_, _) => _playback.Stop();
+            _frames.AddHandler(PointerPressedEvent, (_, _) => StopPlayback(), RoutingStrategies.Tunnel);
             _canvas.ViewChanged += (_, _) => UpdateZoomLabel();
             _canvas.DraftChanged += (_, _) =>
             {
-                if (_canvas.HasChanges) _playback.Stop();
+                if (_canvas.HasChanges) StopPlayback();
                 UpdateDraftActions();
             };
             _canvas.SelectionChanged += (_, _) => SyncLayerProperties();
@@ -151,7 +158,7 @@ namespace RitsukageGif.Desktop
                 {
                     Logger.ZLogInformation(
                         $"Animation editor window opened. HasInitialPath={initialPath is not null}");
-                    if (initialPath is not null) await LoadAsync(initialPath, initialToken);
+                    if (initialPath is not null) await LoadAsync(initialPath, callerToken: initialToken);
                     else
                         await RunAsync(async token =>
                             {
@@ -162,7 +169,7 @@ namespace RitsukageGif.Desktop
                                 }
                                 catch
                                 {
-                                    document.Dispose();
+                                    ReleaseDocument(document);
                                     throw;
                                 }
 
@@ -258,19 +265,38 @@ namespace RitsukageGif.Desktop
             return row;
         }
 
-        private void Refresh()
+        private void Refresh(int? selectionStart = null, int selectionCount = 1)
         {
             if (_document is null) return;
-            var selected = Math.Clamp(CurrentFrame, 0, Math.Max(0, _document.Frames.Count - 1));
-            var selection = _frames.SelectedItems?.Cast<int>().Where(i => i >= 0 && i < _document.Frames.Count)
-                .ToArray() ?? [];
+            _rangeAnchor = null;
+            _duration = _document.Frames.Sum(frame => (long)frame.DelayMs);
+            var selected = selectionStart ?? Math.Clamp(CurrentFrame, 0, _document.Frames.Count - 1);
+            var preserved = selectionStart is null && _frames.SelectedItems is { Count: > 1 } items
+                ? items.Cast<int>().Where(i => i >= 0 && i < _document.Frames.Count).ToArray()
+                : [];
             _refreshing = true;
+            if (selectionStart is not null) _frames.SelectedIndex = -1;
             _frames.ItemsSource = Enumerable.Range(0, _document.Frames.Count).ToArray();
             _frames.SelectedIndex = selected;
-            foreach (var index in selection)
-                if (_frames.SelectedItems?.Contains(index) == false)
-                    _frames.SelectedItems.Add(index);
+            if (selectionCount > 1)
+            {
+                _frames.Selection.SelectRange(selected, selected + selectionCount - 1);
+            }
+            else if (preserved.Length > 0)
+            {
+                _frames.Selection.BeginBatchUpdate();
+                try
+                {
+                    foreach (var index in preserved) _frames.Selection.Select(index);
+                }
+                finally
+                {
+                    _frames.Selection.EndBatchUpdate();
+                }
+            }
+
             _refreshing = false;
+            if (selectionStart is not null) _frames.ScrollIntoView(selected);
             _width.Value = _document.Width;
             _height.Value = _document.Height;
             _loops.Value = _document.Iterations;
@@ -322,7 +348,7 @@ namespace RitsukageGif.Desktop
                 if (version == _frameLoadVersion)
                 {
                     Logger.ZLogError(exception, $"Animation editor frame load failed. FrameIndex={index}");
-                    _playback.Stop();
+                    StopPlayback();
                     _refreshing = true;
                     _frames.SelectedIndex = Math.Clamp(_displayedFrame, 0, document.Frames.Count - 1);
                     _refreshing = false;
@@ -344,15 +370,14 @@ namespace RitsukageGif.Desktop
             _delay.Value = frame.DelayMs;
             RequestThumbnailPrefetch();
             UpdateFrameSummary();
-            SetStatus("AnimationFrameStatus", CurrentFrame + 1, _document.Frames.Count,
-                _document.Width, _document.Height);
+            SetOverview();
         }
 
         private void TogglePlayback()
         {
             if (_playback.IsEnabled)
             {
-                _playback.Stop();
+                StopPlayback();
                 return;
             }
 
@@ -363,20 +388,45 @@ namespace RitsukageGif.Desktop
             }
 
             if (_document is null || _document.Frames.Count < 2) return;
+            if (_loopPlayback.IsChecked != true && CurrentFrame == _document.Frames.Count - 1)
+                _frames.SelectedIndex = 0;
             _playClock.Restart();
-            _nextFrameAt = _document.Frames[CurrentFrame].DelayMs;
+            _nextFrameAt = _document.Frames[CurrentFrame].DelayMs / _previewRate;
             _playback.Interval = TimeSpan.FromMilliseconds(10);
             _playback.Start();
+            UpdatePlaybackButton();
+        }
+
+        private void StopPlayback()
+        {
+            if (!_playback.IsEnabled) return;
+            _playback.Stop();
+            UpdatePlaybackButton();
         }
 
         private void AdvancePlayback()
         {
             if (_document is null) return;
             var index = CurrentFrame;
-            while (_playClock.Elapsed.TotalMilliseconds >= _nextFrameAt)
+            var elapsed = _playClock.Elapsed.TotalMilliseconds;
+            while (elapsed >= _nextFrameAt)
             {
+                if (index == _document.Frames.Count - 1 && _loopPlayback.IsChecked != true)
+                {
+                    StopPlayback();
+                    break;
+                }
+
+                if (_skipLateFrames.IsChecked != true && !_frameLoad.IsCompleted) return;
                 index = (index + 1) % _document.Frames.Count;
-                _nextFrameAt += _document.Frames[index].DelayMs;
+                var delay = _document.Frames[index].DelayMs / _previewRate;
+                if (_skipLateFrames.IsChecked != true)
+                {
+                    _nextFrameAt = elapsed + delay;
+                    break;
+                }
+
+                _nextFrameAt += delay;
             }
 
             if (index != CurrentFrame) _frames.SelectedIndex = index;

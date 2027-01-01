@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -35,9 +34,9 @@ namespace RitsukageGif.Desktop
         {
             RowDefinitions = new("*,Auto,Auto");
             MinHeight = 160;
-            _problems.ItemTemplate = new FuncDataTemplate<ScriptDiagnostic?>((diagnostic, _) => new TextBlock
+            _problems.ItemTemplate = ListItemTemplate.Create<ScriptDiagnostic>(diagnostic => new TextBlock
             {
-                Text = diagnostic is null ? "" : ActionScriptCompilation.FormatDiagnostic(diagnostic),
+                Text = ActionScriptCompilation.FormatDiagnostic(diagnostic),
                 TextWrapping = TextWrapping.Wrap,
             });
             Children.Add(_editor);

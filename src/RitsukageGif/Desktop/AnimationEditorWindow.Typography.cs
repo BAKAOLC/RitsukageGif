@@ -49,7 +49,7 @@ namespace RitsukageGif.Desktop
             Resources[HeadingFontResource] = size * 14 / 13;
             Resources[CaptionFontResource] = size * 12 / 13;
             Resources[ButtonHeightResource] = size * 28 / 13;
-            Resources[IconSizeResource] = size * 20 / 13;
+            Resources[IconSizeResource] = size * 24 / 13;
         }
 
         private static TextBlock Heading(string key)

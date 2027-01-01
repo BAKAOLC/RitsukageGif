@@ -24,6 +24,7 @@ namespace RitsukageGif.Desktop
         internal TimeSpan RecordedDuration { get; init; }
         internal long AcceptedCaptures { get; init; }
         internal int FramesPerSecond { get; init; } = 24;
+        internal IReadOnlyList<VideoAudioTrackKind> AudioTracks { get; init; } = [];
         internal string? CaptureTitle { get; init; }
         internal string? CaptureProcess { get; init; }
         internal Action<IReadOnlyList<string>, PixelRect>? PublishOutput { get; init; }

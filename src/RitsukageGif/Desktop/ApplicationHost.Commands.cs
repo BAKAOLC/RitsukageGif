@@ -80,9 +80,13 @@ namespace RitsukageGif.Desktop
                         break;
                     case []:
                     case ["show"]:
+                        if (IsSelecting) return new(false, CurrentState, UiText.Get("CommandNotReady"));
                         ShowMainWindow();
                         break;
-                    case ["hide"]: View?.Hide(); break;
+                    case ["hide"]:
+                        _restoreDashboardAfterCapture = false;
+                        Dashboard?.Hide();
+                        break;
                     case ["pins", "show"]:
                         if (IsSelecting) return new(false, CurrentState, UiText.Get("CommandNotReady"));
                         _pinnedImages.ShowAll();
@@ -106,6 +110,11 @@ namespace RitsukageGif.Desktop
                     case ["animation-editor"]: await ShowAnimationEditorAsync(token: token); break;
                     case ["animation-editor", var animationFile]:
                         await ShowAnimationEditorAsync(animationFile, token); break;
+                    case ["quick-recorder"]:
+                        if (IsSelecting || IsConfiguring)
+                            return new(false, CurrentState, UiText.Get("CommandNotReady"));
+                        ShowQuickRecorder();
+                        break;
                     case ["video-recorder"]: await OpenVideoRecorderAsync(); break;
                     case ["action", var actionId]:
                         return await ExecuteActionsCommandAsync(["run", "id", actionId], token);

@@ -19,7 +19,7 @@ namespace RitsukageGif.Desktop
             }
 
             var window = new AnimationEditorWindow(path, token);
-            if (View is { } view) window.Icon = view.Icon;
+            if ((Dashboard?.Icon ?? View?.Icon) is { } icon) window.Icon = icon;
             _animationEditor = window;
             window.Closed += (_, _) => _animationEditor = null;
             WindowActivation.Show(window);

@@ -18,7 +18,8 @@ namespace RitsukageGif.Desktop
     {
         private static readonly ILogger Logger = LogHub.GetLogger("Desktop.ScriptEditor");
 
-        private readonly DispatcherTimer _analysis = new() { Interval = TimeSpan.FromMilliseconds(250) };
+        private readonly DispatcherTimer _analysis = new() { Interval = TimeSpan.FromMilliseconds(145) };
+        private readonly SemaphoreSlim _analysisGate = new(1, 1);
         private readonly List<TextAnchor> _breakpoints = [];
 
         private readonly ScriptColorizer _colors = new();
@@ -35,6 +36,8 @@ namespace RitsukageGif.Desktop
 
         private readonly List<Button> _fileButtons = [];
 
+        private readonly DispatcherTimer _hint = new() { Interval = TimeSpan.FromMilliseconds(55) };
+
         private readonly TextBox _output = new()
         {
             IsReadOnly = true, AcceptsReturn = true, FontFamily = new("Consolas"),
@@ -45,7 +48,7 @@ namespace RitsukageGif.Desktop
         private readonly ApplicationHost _owner;
 
         private readonly ComboBox _presets = new()
-            { MinWidth = 150, MaxWidth = 220, MinHeight = 30, Padding = new(8, 4) };
+            { Width = 180, Height = 30, Padding = new(8, 4) };
 
         private readonly List<Button> _runButtons = [];
         private readonly ScriptSourceResolver _sources;
@@ -65,6 +68,7 @@ namespace RitsukageGif.Desktop
 
         private bool _allowClose, _closingEditor;
         private CompletionWindow? _completion;
+        private int? _completionOffset;
         private bool _debugCompletionLogged;
         private PresetDebugger? _debugger;
         private string? _path;
@@ -74,10 +78,9 @@ namespace RitsukageGif.Desktop
         private int _runPreparationVersion;
         private string _savedText = "";
         private ScriptSemanticModel? _semantic;
-        private string? _semanticText;
         private bool _settingsMode;
 
-        public PresetEditorWindow(ApplicationHost owner, string? file = null, string? initialText = null)
+        public PresetEditorWindow(ApplicationHost owner)
         {
             _owner = owner;
             _sources = new(path => _openSources.GetValueOrDefault(path));
@@ -99,69 +102,19 @@ namespace RitsukageGif.Desktop
             _editor.TextArea.IndentationStrategy = new CSharpIndentationStrategy(_editor.Options);
             _editor.TextArea.TextView.LineTransformers.Add(_colors);
             ActualThemeVariantChanged += (_, _) => _editor.TextArea.TextView.Redraw();
-            var toolbar = CreateToolbar();
-            var variablesPage = new ScrollViewer { Content = _variables };
-            var outputPage = new ScrollViewer { Content = _output };
-            var tabs = new TabControl
-            {
-                ItemsSource = new[]
-                {
-                    new TabItem
-                    {
-                        [!HeaderedContentControl.HeaderProperty] = LiveText.Resource("EditorProblems"),
-                        Content = _diagnostics, FontSize = 13,
-                        Padding = new(8, 5), MinHeight = 28,
-                    },
-                    new TabItem
-                    {
-                        [!HeaderedContentControl.HeaderProperty] = LiveText.Resource("EditorVariables"),
-                        Content = variablesPage, FontSize = 13,
-                        Padding = new(8, 5), MinHeight = 28,
-                    },
-                    new TabItem
-                    {
-                        [!HeaderedContentControl.HeaderProperty] = LiveText.Resource("EditorOutput"),
-                        Content = outputPage, FontSize = 13,
-                        Padding = new(8, 5), MinHeight = 28,
-                    },
-                },
-            };
-            var body = new Grid { RowDefinitions = new("3*,5,*"), Background = AppTheme.Surface };
-            body.Children.Add(_editor);
-            var splitter = new GridSplitter
-            {
-                ResizeDirection = GridResizeDirection.Rows, HorizontalAlignment = HorizontalAlignment.Stretch,
-                Background = AppTheme.Outline,
-            };
-            Grid.SetRow(splitter, 1);
-            body.Children.Add(splitter);
-            Grid.SetRow(tabs, 2);
-            body.Children.Add(tabs);
-            var root = new DockPanel { Background = AppTheme.Workspace };
-            DockPanel.SetDock(toolbar, Dock.Top);
-            root.Children.Add(toolbar);
-            var footer = new Border
-            {
-                Padding = new(10, 5), Background = AppTheme.SurfaceTint,
-                BorderBrush = AppTheme.Outline, BorderThickness = new(0, 1, 0, 0),
-                Child = CreateProgressFooter(),
-            };
-            DockPanel.SetDock(footer, Dock.Bottom);
-            root.Children.Add(footer);
-            var documentHeader = CreateDocumentHeader();
-            DockPanel.SetDock(documentHeader, Dock.Top);
-            var editorPane = new DockPanel();
-            editorPane.Children.Add(documentHeader);
-            editorPane.Children.Add(body);
-            root.Children.Add(CreateWorkspaceLayout(editorPane));
-            Content = root;
+            _editor.LineNumbersForeground = AppTheme.Muted;
+            _editor.TextArea.LeftMargins.Insert(0, new BreakpointMargin(this));
+            Content = CreateLayout();
+            Opened += (_, _) => _editor.Focus();
             ConfigureDiagnostics();
             _editor.TextChanged += (_, _) =>
             {
                 _revision++;
+                _semantic = null;
+                _completionOffset = null;
                 _analysis.Stop();
                 _analysis.Start();
-                UpdateTitle();
+                if (_currentDocument?.Dirty != _displayedDirty) UpdateTitle();
             };
             _editor.TextArea.Caret.PositionChanged += (_, _) => UpdateHint();
             _editor.TextArea.TextEntered += (_, e) =>
@@ -178,10 +131,11 @@ namespace RitsukageGif.Desktop
                 }
             };
             AddHandler(KeyDownEvent, EditorKeyDown, RoutingStrategies.Tunnel);
-            _analysis.Tick += async (_, _) =>
+            _analysis.Tick += async (_, _) => await Guard(AnalyzeAsync);
+            _hint.Tick += async (_, _) =>
             {
-                _analysis.Stop();
-                await Guard(AnalyzeAsync);
+                _hint.Stop();
+                await Guard(RefreshHintAsync);
             };
             Closing += async (_, e) =>
             {
@@ -189,32 +143,25 @@ namespace RitsukageGif.Desktop
                 e.Cancel = true;
                 await RequestCloseAsync();
             };
-            Closed += (_, _) =>
+            Closed += async (_, _) =>
             {
                 Logger.ZLogInformation(
                     $"Script editor closed. Documents={_documents.Count}, DebugSessionActive={Active}");
                 UiText.LanguageChanged -= RefreshLanguage;
                 _owner.Changed -= RefreshRecordingProgress;
-                _fileMonitor.Dispose();
                 _fileChanges.Stop();
                 DisposeWorkspace();
                 _analysis.Stop();
+                _hint.Stop();
                 _completion?.Close();
                 if (_debugger is not null) _debugger.Changed -= DebugChanged;
+                await _watchUpdate;
+                _fileMonitor.Dispose();
             };
-            var workspacePath = file is not null && Directory.Exists(file) ? file : null;
-            if (file is not null && workspacePath is null)
-            {
-                _path = Path.GetFullPath(file);
-                if (new FileInfo(_path).Length > 1024 * 1024) throw new FormatException(UiText.Get("DslTooComplex"));
-            }
-
-            LoadText(_path, _path is null ? "" : initialText ?? File.ReadAllText(_path));
-            if (workspacePath is not null) OpenWorkspace(workspacePath);
+            NewDocument();
             UpdateDebugControls();
             UiText.LanguageChanged += RefreshLanguage;
-            Logger.ZLogInformation(
-                $"Script editor initialized. HasInitialFile={_path is not null}, HasWorkspace={workspacePath is not null}, Documents={_documents.Count}");
+            Logger.ZLogInformation($"Script editor initialized.");
         }
 
         private bool Active => _debugger is { Snapshot.Finished: false };
@@ -265,6 +212,35 @@ namespace RitsukageGif.Desktop
 
         private async Task HandleEditorKeyDownAsync(KeyEventArgs e)
         {
+            if (e.Key == Key.Escape) _completionOffset = null;
+            const KeyModifiers controlShift = KeyModifiers.Control | KeyModifiers.Shift;
+            switch (e.KeyModifiers, e.Key)
+            {
+                case (KeyModifiers.Control, Key.B):
+                    ToggleSidebar();
+                    e.Handled = true;
+                    return;
+                case (KeyModifiers.Control, Key.J):
+                    TogglePanel();
+                    e.Handled = true;
+                    return;
+                case (controlShift, Key.M or Key.U):
+                    SelectPanel(e.Key == Key.M ? PanelPage.Problems : PanelPage.Output);
+                    e.Handled = true;
+                    return;
+                case (KeyModifiers.Control, Key.G or Key.P):
+                    if (!_preparingRun) ShowNavigator(e.Key == Key.G);
+                    e.Handled = true;
+                    return;
+            }
+
+            if (e.Key == Key.F5 && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            {
+                e.Handled = true;
+                if (_preparingRun || Active) await StopAsync();
+                return;
+            }
+
             if (_preparingRun && (e.Key is Key.F5 or Key.F9 or Key.F10 ||
                                   (e.KeyModifiers.HasFlag(KeyModifiers.Control) &&
                                    e.Key is Key.Tab or Key.N or Key.O or Key.W or Key.S)))
@@ -278,7 +254,7 @@ namespace RitsukageGif.Desktop
                 var index = _currentDocument is null ? 0 : _documents.IndexOf(_currentDocument);
                 var direction = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? -1 : 1;
                 if (_documents.Count > 0)
-                    SelectDocument(_documents[(index + direction + _documents.Count) % _documents.Count]);
+                    ActivateDocument(_documents[(index + direction + _documents.Count) % _documents.Count]);
                 e.Handled = true;
             }
             else if (!Active && e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.N or Key.O or Key.W)
@@ -290,7 +266,7 @@ namespace RitsukageGif.Desktop
                     switch (e.Key)
                     {
                         case Key.N:
-                            LoadText(null, "");
+                            NewDocument();
                             break;
                         case Key.O:
                             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) await OpenWorkspaceAsync();
@@ -308,15 +284,16 @@ namespace RitsukageGif.Desktop
                 switch (e.Key)
                 {
                     case Key.Space when e.KeyModifiers.HasFlag(KeyModifiers.Control):
-                        Complete();
                         e.Handled = true;
+                        Complete();
+                        if (_completionOffset.HasValue && _semantic is null) await AnalyzeAsync();
                         break;
                     case Key.S when e.KeyModifiers.HasFlag(KeyModifiers.Control):
                         e.Handled = true;
                         await SaveAsync(e.KeyModifiers.HasFlag(KeyModifiers.Shift));
                         break;
                     case Key.F9:
-                        ToggleBreakpoint();
+                        ToggleBreakpoint(_editor.TextArea.Caret.Line);
                         e.Handled = true;
                         break;
                     case Key.F10:
@@ -345,16 +322,10 @@ namespace RitsukageGif.Desktop
             }
         }
 
-        private void LoadText(string? path, string text)
-        {
-            AddDocument(path, text);
-        }
-
         private void UpdateTitle()
         {
-            Title = UiText.Get("EditorTitle") + " — " +
-                    (_path is null ? UiText.Get("EditorUntitled") : Path.GetFileName(_path)) +
-                    (_editor.Text == _savedText ? "" : " *");
+            Title = UiText.Get("DashboardScript") + " — " +
+                    (_currentDocument is { } document ? DocumentTitle(document) : UiText.Get("EditorUntitled"));
             UpdateDocumentHeaders();
         }
 
@@ -363,9 +334,13 @@ namespace RitsukageGif.Desktop
             if (Active) return;
             var files = await StorageProvider.OpenFilePickerAsync(new()
                 { Title = UiText.Get("EditorOpen"), FileTypeFilter = [TemplateType()], AllowMultiple = true });
-            foreach (var file in files)
-                if (file.TryGetLocalPath() is { } path)
-                    await OpenDocumentAsync(path);
+            var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+            for (var index = 0; index < paths.Length && !_allowClose; index++)
+            {
+                var path = paths[index];
+                var position = index + 1;
+                await Guard(() => OpenDocumentAsync(path, position: position, total: paths.Length));
+            }
         }
 
         private static FilePickerFileType TemplateType()
@@ -411,7 +386,7 @@ namespace RitsukageGif.Desktop
             }
             else
             {
-                var diskText = File.Exists(path) ? await ReadEditorFileAsync(path) : null;
+                var diskText = await Task.Run(() => File.Exists(path) ? ReadEditorFile(path) : null);
                 if (diskText != document.SavedText &&
                     !(diskText is null && document.ObservedText is null && !document.Conflict))
                 {
@@ -426,16 +401,19 @@ namespace RitsukageGif.Desktop
             if (_documents.Any(d => d != document && SameDiagnosticSource(d.Path, path)))
                 throw new IOException(UiText.Get("EditorFileAlreadyOpen"));
             var text = document.Buffer.Text;
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            await Task.Run(() =>
             {
-                await File.WriteAllTextAsync(temporary, text);
-                File.Move(temporary, path, true);
-            }
-            finally
-            {
-                if (File.Exists(temporary)) File.Delete(temporary);
-            }
+                var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temporary, text);
+                    File.Move(temporary, path, true);
+                }
+                finally
+                {
+                    if (File.Exists(temporary)) File.Delete(temporary);
+                }
+            });
 
             if (document.Path is { } oldPath) _openSources.TryRemove(oldPath, out _);
             document.Path = path;
@@ -457,45 +435,56 @@ namespace RitsukageGif.Desktop
 
         private async Task AnalyzeAsync()
         {
-            var text = _editor.Text;
+            _analysis.Stop();
+            _hint.Stop();
             var revision = _revision;
-            var file = _path;
-            var result = await Task.Run(() => (Tokens: PresetLanguage.Scan(text),
-                Diagnostics: PresetLanguage.Diagnose(text, file: file),
-                Model: PresetLanguage.Analyze(text, AutomationScriptLibrary.CreateBindings(Path.GetDirectoryName(file)),
-                    file, _sources)));
-            if (revision != _revision || _allowClose) return;
-            _semantic = result.Model;
-            _semanticText = text;
-            _colors.Tokens = result.Tokens;
-            var diagnostics = result.Diagnostics.Concat(result.Model.Diagnostics).Distinct().ToArray();
-            SetDiagnostics(diagnostics);
-            var selected = _presets.SelectedItem as string;
-            var names = result.Model.Symbols.Where(s => s.Kind == "preset").Select(s => s.Name).ToArray();
-            _presets.ItemsSource = names;
-            _presets.SelectedItem = names.Contains(selected) ? selected : names.FirstOrDefault();
-            UpdateBreakpoints();
-            _editor.TextArea.TextView.Redraw();
+            await _analysisGate.WaitAsync();
+            try
+            {
+                if (revision != _revision || _allowClose) return;
+                var text = _editor.Text;
+                var file = _path;
+                var result = await WithLoadingProgressAsync(Task.Run(() =>
+                {
+                    var model = PresetLanguage.Analyze(text,
+                        AutomationScriptLibrary.CreateBindings(Path.GetDirectoryName(file)), file, _sources);
+                    var diagnostics = PresetLanguage.Diagnose(text, file: file).Concat(model.Diagnostics)
+                        .Distinct().ToArray();
+                    return (Tokens: PresetLanguage.Scan(text), Diagnostics: diagnostics, Model: model);
+                }));
+                if (revision != _revision || _allowClose) return;
+                _semantic = result.Model;
+                _colors.Tokens = result.Tokens;
+                SetDiagnostics(result.Diagnostics);
+                var selected = _presets.SelectedItem as string;
+                var names = result.Model.Symbols.Where(s => s.Kind == "preset").Select(s => s.Name).ToArray();
+                _presets.ItemsSource = names;
+                _presets.SelectedItem = names.Contains(selected) ? selected : names.FirstOrDefault();
+                UpdateBreakpoints();
+                _editor.TextArea.TextView.Redraw();
+            }
+            finally
+            {
+                _analysisGate.Release();
+            }
+
             UpdateHint();
         }
 
         private void Complete()
         {
             if (_editor.IsReadOnly || _completion is not null) return;
-            if (_semanticText != _editor.Text || _semantic is null)
-            {
-                _semantic = PresetLanguage.Analyze(_editor.Text,
-                    AutomationScriptLibrary.CreateBindings(_path is null ? null : Path.GetDirectoryName(_path)), _path,
-                    _sources);
-                _semanticText = _editor.Text;
-            }
+            _completionOffset = _editor.CaretOffset;
+            if (_semantic is not null) UpdateHint();
+        }
 
-            _semantic = _semantic.Refresh();
-            var entries = _semantic.Complete(_editor.CaretOffset);
-            if (entries.Count == 0) return;
+        private void ShowCompletion(IReadOnlyList<ScriptCompletion> entries)
+        {
+            if (entries.Count == 0 || !_editor.IsKeyboardFocusWithin || _editor.IsReadOnly || _completion is not null)
+                return;
+            var text = _editor.Text;
             var start = _editor.CaretOffset;
-            while (start > 0 &&
-                   (char.IsLetterOrDigit(_editor.Text[start - 1]) || _editor.Text[start - 1] == '_')) start--;
+            while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
             var completion = new CompletionWindow(_editor.TextArea) { StartOffset = start };
             foreach (var entry in entries)
                 completion.CompletionList.CompletionData.Add(ScriptCompletionData.Create(entry));
@@ -506,22 +495,59 @@ namespace RitsukageGif.Desktop
 
         private void UpdateHint()
         {
-            if (Active) return;
-            _semantic = _semantic?.Refresh();
-            var signature = _semanticText == _editor.Text ? _semantic?.Signature(_editor.CaretOffset) : null;
-            var hint = signature is null
-                ? _semanticText == _editor.Text ? _semantic?.Hint(_editor.CaretOffset) : null
-                : signature.Label + (string.IsNullOrWhiteSpace(signature.Documentation)
-                    ? ""
-                    : "\n" + signature.Documentation);
-            ToolTip.SetTip(_status, hint);
-            _status.Text = UiText.Format("EditorPosition", _editor.TextArea.Caret.Line, _editor.TextArea.Caret.Column) +
-                           (hint is null ? "" : "  " + hint.Split('\n')[0]);
+            UpdatePosition();
+            if (_completionOffset != _editor.CaretOffset) _completionOffset = null;
+            _hint.Stop();
+            if (Active || _preparingRun || _semantic is null) return;
+            if (_completionOffset.HasValue) _ = Guard(RefreshHintAsync);
+            else _hint.Start();
         }
 
-        private void ToggleBreakpoint()
+        private async Task RefreshHintAsync()
         {
-            var line = _editor.TextArea.Caret.Line;
+            var offset = _editor.CaretOffset;
+            var revision = _revision;
+            await _analysisGate.WaitAsync();
+            try
+            {
+                if (!Current() || _semantic is not { } model) return;
+                var complete = _completionOffset == offset;
+                var result = await Task.Run(() =>
+                {
+                    var refreshed = model.Refresh();
+                    var signature = refreshed.Signature(offset);
+                    var hint = signature is null
+                        ? refreshed.Hint(offset)
+                        : signature.Label + (string.IsNullOrWhiteSpace(signature.Documentation)
+                            ? ""
+                            : "\n" + signature.Documentation);
+                    return (Model: refreshed, Hint: hint, Entries: complete ? refreshed.Complete(offset) : null);
+                });
+                if (!Current()) return;
+                _semantic = result.Model;
+                ToolTip.SetTip(_status, result.Hint);
+                _status.Text = result.Hint?.Split('\n')[0] ?? UiText.Get("Ready");
+                if (result.Entries is null || _completionOffset != offset) return;
+                _completionOffset = null;
+                ShowCompletion(result.Entries);
+            }
+            finally
+            {
+                _analysisGate.Release();
+            }
+
+            return;
+
+            bool Current()
+            {
+                return !_allowClose && !Active && !_preparingRun && revision == _revision &&
+                       offset == _editor.CaretOffset;
+            }
+        }
+
+        private void ToggleBreakpoint(int line)
+        {
+            if (_preparingRun) return;
             var existing = _breakpoints.FirstOrDefault(a => !a.IsDeleted && a.Line == line);
             if (existing is not null) _breakpoints.Remove(existing);
             else _breakpoints.Add(_editor.Document.CreateAnchor(_editor.Document.GetLineByNumber(line).Offset));
@@ -570,6 +596,7 @@ namespace RitsukageGif.Desktop
                     Logger.ZLogWarning(
                         $"Script execution blocked by diagnostics. Count={_problemItems.Length}, Line={_problemItems[0].Line}, Column={_problemItems[0].Column}");
                     diagnostic = _problemItems[0];
+                    SelectPanel(PanelPage.Problems);
                     return;
                 }
 
@@ -580,10 +607,11 @@ namespace RitsukageGif.Desktop
                     _status.Text = message;
                     _runtimeDiagnostic = new(1, 1, message, _path);
                     RefreshDiagnostics();
+                    SelectPanel(PanelPage.Problems);
                     return;
                 }
 
-                foreach (var document in _documents.Where(d => d.Dirty).ToArray())
+                foreach (var document in _documents.Where(d => d != selected && d.Dirty).ToArray())
                 {
                     SelectDocument(document);
                     if (!await SaveAsync() || preparation != _runPreparationVersion || _allowClose) return;
@@ -600,9 +628,12 @@ namespace RitsukageGif.Desktop
                     Logger.ZLogWarning(
                         $"Saved script execution blocked by diagnostics. Count={_problemItems.Length}, Line={_problemItems[0].Line}, Column={_problemItems[0].Column}");
                     diagnostic = _problemItems[0];
+                    SelectPanel(PanelPage.Problems);
                     return;
                 }
 
+                var presets = await WithLoadingProgressAsync(Task.Run(() => PresetCatalog.Load([path])));
+                if (preparation != _runPreparationVersion || _allowClose) return;
                 var session = new PresetDebugger { DefaultSource = path };
                 if (debug)
                 {
@@ -612,7 +643,7 @@ namespace RitsukageGif.Desktop
 
                 try
                 {
-                    _owner.StartScript(path, name, session);
+                    _owner.StartScript(path, name, session, presets);
                 }
                 catch
                 {
@@ -624,6 +655,7 @@ namespace RitsukageGif.Desktop
                 _debugCompletionLogged = false;
                 _debugger = session;
                 session.Changed += DebugChanged;
+                SelectPanel(debug ? PanelPage.Variables : PanelPage.Output);
                 Logger.ZLogInformation(
                     $"Script execution session started. Debug={debug}, Breakpoints={_colors.Breakpoints.Count}");
                 DebugChanged();
@@ -730,6 +762,7 @@ namespace RitsukageGif.Desktop
             foreach (var b in _runButtons) b.IsEnabled = !Active && !_preparingRun && !_settingsMode;
             foreach (var b in _debugButtons) b.IsEnabled = Active;
             foreach (var (button, key, _) in _toolbarTips)
+            {
                 button.IsEnabled = key switch
                 {
                     "EditorStop" => Active || _preparingRun,
@@ -737,6 +770,14 @@ namespace RitsukageGif.Desktop
                     "EditorContinue" or "EditorStep" => Active && _debugger is { Snapshot.Paused: true },
                     _ => button.IsEnabled,
                 };
+                button.IsVisible = key switch
+                {
+                    "EditorStop" => Active || _preparingRun,
+                    "EditorPause" or "EditorContinue" or "EditorStep" => button.IsEnabled,
+                    "EditorRun" or "EditorDebug" => !Active && !_preparingRun,
+                    _ => true,
+                };
+            }
 
             UpdateDocumentHeaders();
         }
@@ -762,7 +803,7 @@ namespace RitsukageGif.Desktop
             if (_editor.Text == _savedText) return true;
             var dialog = new Window
             {
-                [!TitleProperty] = LiveText.Resource("EditorTitle"), Width = 360, SizeToContent = SizeToContent.Height,
+                Title = UiText.Get("DashboardScript"), Width = 360, SizeToContent = SizeToContent.Height,
                 CanResize = false,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };

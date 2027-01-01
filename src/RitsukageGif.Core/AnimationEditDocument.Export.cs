@@ -91,52 +91,18 @@ namespace RitsukageGif.Core
         private void WriteFrames(string path, string format, MediaProcessOptions options, CancellationToken token,
             IProgress<double>? progress)
         {
-            if (format == "webp" && (Width > 16383 || Height > 16383))
-                throw new ArgumentException(UiText.Get("RecordingTooLarge"));
             using var stream = File.Create(path);
-            using var gif = format == "gif" ? new GifWriter(stream, Width, Height, true, Iterations) : null;
-            var webp = format == "webp" ? new WebpAnimationWriter(stream, Width, Height, Iterations) : null;
-            using var png = format == "apng" ? new StreamingPngWriter(stream, Width, Height, token, Iterations) : null;
-            var bounds = new PixelRect(0, 0, Width, Height);
-            long elapsedMs = 0, writtenCentiseconds = 0;
+            using var writer = new AnimationFrameWriter(stream, Width, Height, format, options, token, Iterations);
             var completed = 0;
             foreach (var frame in Frames)
             {
                 token.ThrowIfCancellationRequested();
                 using var image = new MagickImage(frame.Path);
-                image.Progress += (_, imageProgress) => imageProgress.Cancel = token.IsCancellationRequested;
-                if (gif is not null)
-                {
-                    image.Quantize(new QuantizeSettings
-                    {
-                        Colors = (uint)options.Colors,
-                        DitherMethod = options.Dither ? DitherMethod.FloydSteinberg : DitherMethod.No,
-                    });
-                    elapsedMs += frame.DelayMs;
-                    // GIF stores hundredths of a second; retain every edited frame and quantize cumulative time.
-                    var delay = checked((int)Math.Max(1, (elapsedMs + 5) / 10 - writtenCentiseconds));
-                    writtenCentiseconds += delay;
-                    gif.Add(image.ToByteArray(MagickFormat.Gif), bounds, delay);
-                }
-                else if (png is not null)
-                {
-                    using var pixels = image.GetPixels();
-                    png.Add(pixels.ToByteArray(PixelMapping.BGRA)!, bounds, frame.DelayMs);
-                }
-                else
-                {
-                    image.Quality = (uint)options.Quality;
-                    image.Settings.SetDefine(MagickFormat.WebP, "lossless", options.Lossless);
-                    image.Settings.SetDefine(MagickFormat.WebP, "exact", true);
-                    image.Settings.SetDefine(MagickFormat.WebP, "method", 3);
-                    webp!.Add(image.ToByteArray(MagickFormat.WebP), bounds, frame.DelayMs);
-                }
-
+                writer.Add(image, frame.DelayMs);
                 progress?.Report(++completed / (double)Frames.Count);
             }
 
-            webp?.Complete();
-            png?.Complete();
+            writer.Complete();
         }
     }
 }

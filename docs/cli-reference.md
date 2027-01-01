@@ -317,7 +317,7 @@ $task = & $exe --task --keep-alive status | ConvertFrom-Json
 
 这三种命令返回 `Inputs` 与 `InputClock`。`Inputs` 中的 `Endpoint` 是实际地址；每项还有 `Name`、`Transport`、`Format`、`Connected`、`Packets`、`Timestamp`、`Error` 和 `Status`。`InputClock` 是接收端单调时钟的秒数。
 
-`mpegts` 需要 FFmpeg。发送格式和脚本读取方式见[外部参数与输入通道](input-channels.md)。
+`mpegts` 优先使用系统解码器。发送格式和脚本读取方式见[外部参数与输入通道](input-channels.md)。
 
 ## 脚本调试
 

@@ -274,6 +274,7 @@ namespace RitsukageGif.Desktop
                     break;
                 case SelectionCommand.CycleSnapping:
                     SnappingMode = (SnappingMode + 1) % 4;
+                    RefreshSnapping();
                     PreferencesChanged?.Invoke();
                     break;
                 case SelectionCommand.Move:

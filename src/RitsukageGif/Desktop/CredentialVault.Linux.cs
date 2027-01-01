@@ -8,37 +8,46 @@ namespace RitsukageGif.Desktop
     {
         private static readonly string[] SecretToolLocations = ["/usr/bin/secret-tool", "/usr/local/bin/secret-tool"];
 
-        private static async Task<string?> ReadLinuxAsync(string key, CancellationToken cancellationToken)
+        private static Task<string?> ReadLinuxAsync(string key, CancellationToken cancellationToken)
         {
-            var result = await RunSecretToolAsync("lookup", key, null, cancellationToken).ConfigureAwait(false);
-            if (result is { ExitCode: 1, HasError: false }) return null;
-            RequireSecretToolSuccess(result.ExitCode, result.HasError);
-            return result.Output;
+            return AccessLinuxAsync("lookup", key, null, cancellationToken);
         }
 
-        private static async Task WriteLinuxAsync(string key, string secret, CancellationToken cancellationToken)
+        private static Task<string?> WriteLinuxAsync(string key, string secret, CancellationToken cancellationToken)
         {
-            // secret-tool's stdin reader has an 8192-byte buffer and does not safely grow it.
-            if (SecretEncoding.GetByteCount(secret) >= 8192)
-                throw new ArgumentException(
-                    "The Linux credential provider accepts fewer than 8192 UTF-8 bytes per credential.",
-                    nameof(secret));
-            var result = await RunSecretToolAsync("store", key, secret, cancellationToken).ConfigureAwait(false);
-            RequireSecretToolSuccess(result.ExitCode, result.HasError);
+            if (secret.Contains('\0')) throw new ArgumentException("Invalid credential text.", nameof(secret));
+            return AccessLinuxAsync("store", key, secret, cancellationToken);
         }
 
-        private static async Task DeleteLinuxAsync(string key, CancellationToken cancellationToken)
+        private static Task<string?> DeleteLinuxAsync(string key, CancellationToken cancellationToken)
         {
-            var result = await RunSecretToolAsync("clear", key, null, cancellationToken).ConfigureAwait(false);
-            if (result is { ExitCode: 1, HasError: false }) return;
-            RequireSecretToolSuccess(result.ExitCode, result.HasError);
+            return AccessLinuxAsync("clear", key, null, cancellationToken);
         }
 
-        private static void RequireSecretToolSuccess(int exitCode, bool hasError)
+        private static async Task<string?> AccessLinuxAsync(string operation, string key, string? secret,
+            CancellationToken token)
         {
-            if (exitCode != 0 || hasError)
-                throw new IOException(
-                    "The Linux credential vault is unavailable or locked. An unlocked Secret Service is required.");
+            try
+            {
+                return await Task.Run(() => AccessSecretService(operation, key, secret, token), token)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+            {
+                // Only the command-line client has a fixed-size input buffer.
+                if (secret is not null && SecretEncoding.GetByteCount(secret) >= 8192)
+                    throw new ArgumentException("secret-tool accepts fewer than 8192 UTF-8 bytes per credential.",
+                        nameof(secret));
+                var result = await RunSecretToolAsync(operation, key, secret, token).ConfigureAwait(false);
+                if (operation != "store" && result is { ExitCode: 1, HasError: false }) return null;
+                if (result.ExitCode != 0 || result.HasError) throw VaultUnavailable();
+                return result.Output;
+            }
+        }
+
+        private static IOException VaultUnavailable()
+        {
+            return new("The Linux credential vault is unavailable or locked. An unlocked Secret Service is required.");
         }
 
         private static async Task<(int ExitCode, string Output, bool HasError)> RunSecretToolAsync(
@@ -47,7 +56,7 @@ namespace RitsukageGif.Desktop
             cancellationToken.ThrowIfCancellationRequested();
             var executable = SecretToolLocations.FirstOrDefault(File.Exists)
                              ?? throw new PlatformNotSupportedException(
-                                 "Linux credential storage requires the system secret-tool utility and Secret Service.");
+                                 "Linux credential storage requires libsecret and a Secret Service provider.");
             var start = new ProcessStartInfo(executable)
             {
                 UseShellExecute = false, CreateNoWindow = true,

@@ -13,6 +13,8 @@ namespace RitsukageGif.Desktop
         internal override double Duration => sdr.Duration;
         internal override bool IsHdr => hdr.IsHdr;
         internal override bool HasAudio => sdr.HasAudio;
+        internal override int NativeAudioTracks => sdr.NativeAudioTracks;
+        internal override IReadOnlyList<RecordingAudioTrack> AudioTracks => sdr.AudioTracks;
 
         internal static async Task<RecordingReviewSource> OpenAsync(RecordingReviewDocument document,
             PixelSize viewport, CancellationToken token)

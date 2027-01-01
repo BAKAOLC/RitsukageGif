@@ -9,6 +9,9 @@ namespace RitsukageGif.Desktop
 
         internal static async Task RevealAsync(string path)
         {
+            var directory = Path.GetDirectoryName(path)!;
+            if (await Task.Run(() => LinuxDesktop.TryReveal(path) || LinuxDesktop.TryOpen(directory))
+                    .ConfigureAwait(false)) return;
             try
             {
                 using var process = Process.Start(CreateRequest(path)) ??
@@ -46,7 +49,7 @@ namespace RitsukageGif.Desktop
             }
 
             var start = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
-            start.ArgumentList.Add(Path.GetDirectoryName(path)!);
+            start.ArgumentList.Add(directory);
             using var fallback = Process.Start(start) ?? throw new IOException("The file manager could not be opened.");
         }
 

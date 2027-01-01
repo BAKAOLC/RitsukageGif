@@ -90,7 +90,7 @@ namespace RitsukageGif.Core
             }
         }
 
-        private static MediaInfo Inspect(string path, CancellationToken token)
+        internal static MediaInfo Inspect(string path, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (MediaPngCodec.Inspect(path, token) is { } png) return png;
@@ -98,13 +98,17 @@ namespace RitsukageGif.Core
             images.Ping(path);
             token.ThrowIfCancellationRequested();
             if (images.Count == 0) throw new InvalidDataException();
-            var width = images.Max(image => Math.Max(image.Width, image.Page.Width));
-            var height = images.Max(image => Math.Max(image.Height, image.Page.Height));
-            return new(path, new FileInfo(path).Length, checked((int)width), checked((int)height),
-                images.Count, images.Sum(image =>
-                    image.AnimationDelay /
-                    (double)(image.AnimationTicksPerSecond == 0 ? 100 : image.AnimationTicksPerSecond)),
-                images[0].Format.ToString().ToLowerInvariant());
+            var width = checked((int)images.Max(image => Math.Max(image.Width, image.Page.Width)));
+            var height = checked((int)images.Max(image => Math.Max(image.Height, image.Page.Height)));
+            var format = images[0].Format;
+            var duration = format == MagickFormat.WebP
+                ? MediaWebpCodec.ReadAnimation(path, images.Count, width, height, token) / 1000d
+                : images.Sum(image => image.AnimationDelay /
+                                      (double)(image.AnimationTicksPerSecond == 0
+                                          ? 100
+                                          : image.AnimationTicksPerSecond));
+            return new(path, new FileInfo(path).Length, width, height, images.Count, duration,
+                format.ToString().ToLowerInvariant());
         }
 
         private static MediaInfo Process(string input, string output, MediaProcessOptions options,

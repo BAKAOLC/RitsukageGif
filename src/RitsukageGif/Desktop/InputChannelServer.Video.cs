@@ -11,8 +11,16 @@ namespace RitsukageGif.Desktop
         private async Task ReadMpegTsAsync(Channel channel, Stream stream, ExternalInputPublisher publisher,
             CancellationToken token)
         {
+            var timeline = new FrameTimeline(channel, publisher);
+            if (NativeTransport.Available)
+            {
+                await Task.Factory.StartNew(() => DecodeTransport(channel.Options, stream, timeline, token), token,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+                return;
+            }
+
             var executable = FfmpegEncoder.FindExecutable() ??
-                             throw new FileNotFoundException(UiText.Get("FfmpegMissing"));
+                             throw new NotSupportedException(UiText.Get("VideoDecoderUnavailable"));
             using var process = new Process();
             process.StartInfo = new(executable)
             {
@@ -39,9 +47,6 @@ namespace RitsukageGif.Desktop
                 active);
             var length = checked(channel.Options.Width * channel.Options.Height * 4);
             byte[]? pixels = null;
-            double? origin = null;
-            double? lastPts = null;
-            var lastTime = 0d;
             try
             {
                 pixels = RentPayload(length);
@@ -51,25 +56,9 @@ namespace RitsukageGif.Desktop
                     var pts = await timestamps.Reader.ReadAsync(active).AsTask()
                         .WaitAsync(TimeSpan.FromSeconds(channel.Options.IdleTimeoutSeconds), active)
                         .ConfigureAwait(false);
-                    if (origin is null || pts < lastPts)
-                        origin = Math.Max(ExternalInputHub.Now, lastTime + .000001) - pts;
-                    var timestamp = origin.Value + pts;
-                    var ahead = timestamp - ExternalInputHub.Now;
-                    switch (ahead)
-                    {
-                        case > 5: throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
-                        case > 0: await Task.Delay(TimeSpan.FromSeconds(ahead), active).ConfigureAwait(false); break;
-                    }
-
-                    if (publisher.TryPublishFrame(channel.Options.Width, channel.Options.Height,
-                            pixels.AsSpan(0, length), timestamp))
-                    {
-                        Interlocked.Increment(ref channel.Packets);
-                        Volatile.Write(ref channel.Timestamp, timestamp);
-                        lastTime = timestamp;
-                    }
-
-                    lastPts = pts;
+                    var (timestamp, delay) = timeline.Next(pts);
+                    if (delay > TimeSpan.Zero) await Task.Delay(delay, active).ConfigureAwait(false);
+                    timeline.Publish(pixels.AsSpan(0, length), timestamp);
                 }
 
                 await input.ConfigureAwait(false);
@@ -161,6 +150,34 @@ namespace RitsukageGif.Desktop
             }
             catch (Win32Exception)
             {
+            }
+        }
+
+        private sealed class FrameTimeline(Channel channel, ExternalInputPublisher publisher)
+        {
+            private double _lastPts;
+            private double _lastTime;
+            private double? _origin;
+
+            internal (double Timestamp, TimeSpan Delay) Next(double pts)
+            {
+                if (!double.IsFinite(pts)) throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
+                if (_origin is null || pts < _lastPts)
+                    _origin = Math.Max(ExternalInputHub.Now, _lastTime + .000001) - pts;
+                _lastPts = pts;
+                var timestamp = _origin.Value + pts;
+                var ahead = timestamp - ExternalInputHub.Now;
+                if (ahead > 5) throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
+                return (timestamp, ahead > 0 ? TimeSpan.FromSeconds(ahead) : TimeSpan.Zero);
+            }
+
+            internal void Publish(ReadOnlySpan<byte> pixels, double timestamp)
+            {
+                if (!publisher.TryPublishFrame(channel.Options.Width, channel.Options.Height, pixels, timestamp))
+                    return;
+                Interlocked.Increment(ref channel.Packets);
+                Volatile.Write(ref channel.Timestamp, timestamp);
+                _lastTime = timestamp;
             }
         }
     }

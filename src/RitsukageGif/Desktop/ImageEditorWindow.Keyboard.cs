@@ -7,8 +7,22 @@ namespace RitsukageGif.Desktop
     {
         private void EditorKeyDown(object? sender, KeyEventArgs args)
         {
+            if (_loading is not null)
+            {
+                if (args.Key == Key.Escape) _loading.Cancel();
+                args.Handled = true;
+                return;
+            }
+
             if (args.Handled || Session.IsEditingText ||
                 FocusManager.GetFocusedElement() is TextBox or CompactNumberInput) return;
+            if (_empty)
+            {
+                if (args.Key == Key.Escape) Close();
+                args.Handled = args.Key == Key.Escape || TryDocumentShortcut(args);
+                return;
+            }
+
             if (Session.HandleNumberCaptionKey(args.Key, args.KeyModifiers, true))
             {
                 args.Handled = true;
@@ -17,6 +31,10 @@ namespace RitsukageGif.Desktop
 
             switch (args)
             {
+                case { Key: Key.Enter, KeyModifiers: KeyModifiers.None } when IsStripEditing && HasStripSelection:
+                    _ = RunAsync(ApplyStripAsync);
+                    args.Handled = true;
+                    return;
                 case { Key: Key.Escape, KeyModifiers: KeyModifiers.None } when IsStripEditing:
                     SetStripMode(null);
                     args.Handled = true;
@@ -28,7 +46,12 @@ namespace RitsukageGif.Desktop
             }
 
             if (!SelectionCommands.TryResolve(args.Key, args.KeyModifiers, out var definition,
-                    annotations: Session)) return;
+                    annotations: Session))
+            {
+                args.Handled = TryDocumentShortcut(args) || TryZoomShortcut(args);
+                return;
+            }
+
             if (definition!.Command == SelectionCommand.TogglePolylineArrows)
             {
                 args.Handled = Session.HandlePolylineArrowKey(args.Key);
@@ -36,6 +59,37 @@ namespace RitsukageGif.Desktop
             }
 
             args.Handled = ExecuteCommandCore(definition.Command, definition.Tool);
+        }
+
+        private bool TryDocumentShortcut(KeyEventArgs args)
+        {
+            switch (args)
+            {
+                case { Key: Key.N, KeyModifiers: KeyModifiers.Control }: _ = RunAsync(NewImageAsync); break;
+                case { Key: Key.O, KeyModifiers: KeyModifiers.Control }: OpenImage(); break;
+                case { Key: Key.V, KeyModifiers: KeyModifiers.Control }: PasteImage(); break;
+                case { Key: Key.B, KeyModifiers: KeyModifiers.Control } when !_empty: ToggleInspector(); break;
+                default: return false;
+            }
+
+            return true;
+        }
+
+        private bool TryZoomShortcut(KeyEventArgs args)
+        {
+            if (args.KeyModifiers != KeyModifiers.Control &&
+                args is not { KeyModifiers: KeyModifiers.Control | KeyModifiers.Shift, Key: Key.OemPlus })
+                return false;
+            switch (args.Key)
+            {
+                case Key.D0 or Key.NumPad0: _viewport.FitToViewport(); break;
+                case Key.D1 or Key.NumPad1: _viewport.ActualSize(); break;
+                case Key.OemMinus or Key.Subtract: _viewport.SetZoom(_viewport.Zoom / 1.25); break;
+                case Key.OemPlus or Key.Add: _viewport.SetZoom(_viewport.Zoom * 1.25); break;
+                default: return false;
+            }
+
+            return true;
         }
 
         private void ExecuteCommand(SelectionCommand command)

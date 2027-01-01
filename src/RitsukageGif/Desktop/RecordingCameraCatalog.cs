@@ -8,8 +8,11 @@ namespace RitsukageGif.Desktop
     {
         internal static async Task<RecordingCameraCatalogResult> ListAsync(CancellationToken token = default)
         {
+            var native = await Task.Run(RecordingCameraNative.TryList, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (native is { Devices.Count: > 0 }) return native;
             var executable = FfmpegEncoder.FindExecutable();
-            if (executable is null) return new([], "FFmpeg is unavailable.");
+            if (executable is null) return native ?? new([], UiText.Get("RecordingCameraUnavailable"));
             if (OperatingSystem.IsLinux()) return ListLinux();
             var format = OperatingSystem.IsWindows() ? "dshow" : OperatingSystem.IsMacOS() ? "avfoundation" : null;
             if (format is null) return new([], "Camera capture is unavailable on this platform.");

@@ -137,8 +137,7 @@ namespace RitsukageGif.Desktop
                 if (successfulOutputs.Length == 0)
                     throw new InvalidOperationException(string.Join(Environment.NewLine,
                         results.Select(result => result.Name + ": " + result.Error)));
-                LastOutputs = successfulOutputs;
-                LastPath = successfulOutputs[0];
+                SetAnimationOutputs(successfulOutputs);
                 var copied = results.Where(result => result.Success &&
                                                      (sources[result.Name].Settings?.Copy ??
                                                       sources[result.Name].Preset?.Settings.Copy ?? !IsTaskHost))

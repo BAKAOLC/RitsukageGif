@@ -1,2 +1,3 @@
 "NSScreenCaptureUsageDescription" = "录制选定的屏幕和窗口。";
 "NSMicrophoneUsageDescription" = "在视频录制中包含麦克风声音。";
+"NSCameraUsageDescription" = "预览所选摄像头画面，并将其加入录制。";

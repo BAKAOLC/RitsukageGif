@@ -214,8 +214,7 @@ namespace RitsukageGif.Desktop
                     }
                 }
 
-                LastPath = path;
-                LastOutputs = outputs;
+                SetAnimationOutputs(outputs);
                 SetStatusKey("RecordingComplete");
                 try
                 {

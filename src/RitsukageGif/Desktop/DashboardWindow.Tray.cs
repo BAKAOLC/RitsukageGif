@@ -3,14 +3,35 @@ using Avalonia.Threading;
 
 namespace RitsukageGif.Desktop
 {
-    public sealed partial class MainWindow
+    internal sealed partial class DashboardWindow
     {
+        private bool _closing;
         private WindowState _trayRestoreState = WindowState.Normal;
         private bool _trayTransitionQueued;
         internal bool IsHiddenInTray { get; private set; }
 
-        private void InitializeTrayBehavior()
+        internal void InitializeTrayBehavior()
         {
+            Closing += async (_, args) =>
+            {
+                if (_host.IsClosing || TryCloseToTray(args)) return;
+                args.Cancel = true;
+                if (_closing) return;
+                _closing = true;
+                IsEnabled = false;
+                try
+                {
+                    await _host.ShutdownAsync();
+                }
+                finally
+                {
+                    if (!_host.IsClosing)
+                    {
+                        _closing = false;
+                        IsEnabled = true;
+                    }
+                }
+            };
             PropertyChanged += (_, change) =>
             {
                 if (change.Property != WindowStateProperty) return;
@@ -20,7 +41,7 @@ namespace RitsukageGif.Desktop
                     return;
                 }
 
-                if (Settings.MinimizeToTray && !_allowClose && !_closing && !IsHiddenInTray)
+                if (_host.Settings.MinimizeToTray && !_host.IsClosing && !_closing && !IsHiddenInTray)
                     QueueHideToTray(true);
             };
         }
@@ -28,7 +49,7 @@ namespace RitsukageGif.Desktop
         private bool TryCloseToTray(WindowClosingEventArgs args)
         {
             if (args.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown ||
-                !Settings.CloseToTray || !_host.CanHideMainWindowToTray) return false;
+                !_host.Settings.CloseToTray || !_host.CanHideMainWindowToTray) return false;
             args.Cancel = true;
             QueueHideToTray(false);
             return true;
@@ -41,7 +62,7 @@ namespace RitsukageGif.Desktop
             Dispatcher.UIThread.Post(() =>
             {
                 _trayTransitionQueued = false;
-                if (_allowClose || _closing || !IsVisible ||
+                if (_host.IsClosing || _closing || !IsVisible ||
                     (minimizedOnly && WindowState != WindowState.Minimized)) return;
                 _host.HideToTray();
             });

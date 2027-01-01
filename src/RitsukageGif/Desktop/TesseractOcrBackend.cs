@@ -8,6 +8,7 @@ namespace RitsukageGif.Desktop
     {
         private readonly SemaphoreSlim _probeGate = new(1);
         private IReadOnlyList<OcrLanguageChoice> _languages = [];
+        private bool _native;
 
         public string Id => "tesseract";
 
@@ -16,6 +17,9 @@ namespace RitsukageGif.Desktop
             await _probeGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
+                if (OperatingSystem.IsLinux() && executable == "tesseract" &&
+                    await Task.Run(LinuxTesseract.Languages, token).ConfigureAwait(false) is { Length: > 0 } native)
+                    return SetLanguages(native, true);
                 OcrProcessResult result;
                 try
                 {
@@ -34,10 +38,7 @@ namespace RitsukageGif.Desktop
 
                 if (result.ExitCode != 0)
                     return new(false, 0, [], "Tesseract language discovery failed: " + result.Error.Trim());
-                _languages = OcrLanguageSelection.TesseractLanguages(result.Output);
-                return new(_languages.Count != 0, 32768,
-                    Array.AsReadOnly([.. _languages.Select(language => language.Language)]),
-                    _languages.Count == 0 ? "No Tesseract OCR recognition language data is installed." : null);
+                return SetLanguages(result.Output, false);
             }
             finally
             {
@@ -55,6 +56,9 @@ namespace RitsukageGif.Desktop
             }
 
             var language = OcrLanguageSelection.Resolve(_languages, languageTag);
+            if (_native)
+                return await Task.Run(() => LinuxTesseract.Recognize(pixels, width, height, language, token), token)
+                    .ConfigureAwait(false);
             using var directory = OwnedWorkerDirectory.Create("ocr", workerRoot);
             var output = Path.Combine(directory.DirectoryPath, "recognized");
             var process = await OcrProcessRunner.RunAsync(executable,
@@ -66,6 +70,15 @@ namespace RitsukageGif.Desktop
             var tsv = await File.ReadAllTextAsync(output + ".tsv", Encoding.UTF8, token).ConfigureAwait(false);
             var text = await File.ReadAllTextAsync(output + ".txt", Encoding.UTF8, token).ConfigureAwait(false);
             return TesseractOcrTsv.Parse(tsv, text, language.Language.Tag, width, height);
+        }
+
+        private OcrCapabilities SetLanguages(string output, bool native)
+        {
+            _languages = OcrLanguageSelection.TesseractLanguages(output);
+            _native = native;
+            return new(_languages.Count != 0, 32768,
+                Array.AsReadOnly([.. _languages.Select(language => language.Language)]),
+                _languages.Count == 0 ? "No Tesseract OCR recognition language data is installed." : null);
         }
     }
 }

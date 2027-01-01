@@ -19,7 +19,7 @@ namespace RitsukageGif.Desktop
                                       _tray is { IsVisible: true, NativeMenuExporter: not null };
 
         internal bool CanHideMainWindowToTray => CanHideToTray && !IsConfiguring && !IsSelecting &&
-                                                 View is { IsVisible: true } view &&
+                                                 Dashboard is { IsVisible: true } view &&
                                                  !view.OwnedWindows.Any(window => window.IsVisible);
 
         private void InitializeTray()
@@ -56,10 +56,9 @@ namespace RitsukageGif.Desktop
         // ReSharper disable once UnusedMethodReturnValue.Global
         public bool HideToTray()
         {
-            if (!CanHideMainWindowToTray || View is not { } view) return false;
+            if (!CanHideMainWindowToTray || Dashboard is not { } view) return false;
             try
             {
-                view.SaveCommon();
                 view.HideForTray();
             }
             catch (Exception error)
@@ -101,12 +100,21 @@ namespace RitsukageGif.Desktop
         {
             if (_tray is null) return;
             RefreshTrayAppearance();
+            if (!IsClosing && !IsSelecting && !IsRecording && _screenshotRecorder is null && !CanHideToTray)
+                RestoreHiddenDashboard();
             if (_tray.Menu is { } menu) RefreshTrayMenu(menu);
+        }
+
+        private void RestoreHiddenDashboard()
+        {
+            if (Dashboard is not { IsHiddenInTray: true } dashboard) return;
+            dashboard.RestoreFromTray();
+            WindowActivation.Show(dashboard);
         }
 
         private void RefreshTrayMenu(NativeMenu menu)
         {
-            var mainVisible = View is { IsVisible: true };
+            var mainVisible = Dashboard is { IsVisible: true };
             _trayShow!.Header = UiText.Get(mainVisible ? "TrayHideMain" : "TrayShowMain");
             _trayShow.IsEnabled = mainVisible ? CanHideMainWindowToTray : !IsClosing && !IsSelecting;
             _trayClearRecords!.Header = UiText.Get("ClearRecords");
@@ -191,11 +199,7 @@ namespace RitsukageGif.Desktop
             if (!IsClosing)
             {
                 _pinnedImages.RestoreInteraction();
-                if (View is { IsHiddenInTray: true } view)
-                {
-                    view.RestoreFromTray();
-                    WindowActivation.Show(view);
-                }
+                RestoreHiddenDashboard();
             }
 
             _tray = null;

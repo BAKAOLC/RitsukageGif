@@ -14,13 +14,35 @@ namespace RitsukageGif.Core
             IProgress<RecordingProgress>? progress, CancellationToken stop, CancellationToken cancel,
             RecordingControl? control = null)
         {
-            control ??= new();
             options.Validate();
+            ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+            var nativeReview = options.Profile == VideoRecordingProfile.ReviewIntermediate &&
+                               Path.GetExtension(outputPath).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+            if (options.AudioInputs.Count == 0 &&
+                (options.Profile == VideoRecordingProfile.Standard || nativeReview) &&
+                NativeVideoWriter.CanRecord(options.Container, options.ColorMode, false))
+                try
+                {
+                    return await RunNativeAsync(options, outputPath, progress, control, stop, cancel);
+                }
+                catch (NativeVideoUnavailableException)
+                {
+                    // The device can reject a particular configuration even if the codecs are present.
+                }
+
+            if (nativeReview) throw new NotSupportedException(UiText.Get("VideoEncoderUnavailable"));
+            return await RunFfmpegAsync(options, outputPath, progress, stop, cancel, control);
+        }
+
+        private async Task<bool> RunFfmpegAsync(VideoRecordingOptions options, string outputPath,
+            IProgress<RecordingProgress>? progress, CancellationToken stop, CancellationToken cancel,
+            RecordingControl? control = null)
+        {
+            control ??= new();
             control.SetCanPause(options.AudioInputs.Count == 0);
             await using var timelineStop = stop.Register(control.RecordStop);
             Logger.ZLogInformation(
                 $"Video recording started: container={options.Container.ToString()}, colorMode={options.ColorMode.ToString()}, width={options.Capture.Width}, height={options.Capture.Height}, fps={options.Capture.Fps}, configuredAudioInputs={options.AudioInputs.Count}");
-            ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
             if (options.Profile == VideoRecordingProfile.ReviewIntermediate &&
                 !Path.GetExtension(outputPath).Equals(".mkv", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Review intermediates require a Matroska .mkv path.", nameof(outputPath));
@@ -30,7 +52,7 @@ namespace RitsukageGif.Core
                              ?? throw new FfmpegDependencyException(UiText.Get("FfmpegMissing"));
             if (options.Profile == VideoRecordingProfile.Standard && options.ColorMode != OutputColorMode.Sdr)
             {
-                var capabilities = await VideoRecordingCapabilities.ProbeAsync(cancel);
+                var capabilities = await VideoRecordingCapabilities.ProbeExternalAsync(executable, cancel);
                 if (!(options.Container == VideoContainer.Mp4 ? capabilities.Mp4Hdr : capabilities.WebMHdr))
                     throw new NotSupportedException(UiText.Get("VideoHdrOutputUnavailable"));
             }
@@ -58,31 +80,7 @@ namespace RitsukageGif.Core
                 if (audioSources.Count + options.AudioInputs.Count > 8)
                     throw new ArgumentOutOfRangeException(nameof(options));
                 foreach (var audioSource in audioSources) pipes.Add(new(audioSource));
-                var first = await Task.Run(async () =>
-                {
-                    await control.WaitWhilePausedAsync(captureStop.Token);
-                    source = sourceFactory(options.Capture);
-                    if (options.ColorMode != OutputColorMode.Sdr)
-                    {
-                        if (source is not IColorFrameSource color)
-                            throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
-                        source = new HdrVideoFrameSource(source, color, options);
-                    }
 
-                    while (true)
-                    {
-                        await control.WaitWhilePausedAsync(captureStop.Token);
-                        var generation = control.Generation;
-                        if (control.IsPaused) continue;
-                        var pixels = source.Capture(captureStop.Token);
-                        var capture = control.CaptureCompleted(source);
-                        var captureTimestamp = source is HdrVideoFrameSource hdr
-                            ? hdr.CaptureTimestamp
-                            : Stopwatch.GetTimestamp();
-                        if (!control.IsCurrentCapture(generation)) continue;
-                        return (Pixels: pixels, CaptureTimestamp: captureTimestamp, Capture: capture);
-                    }
-                }, captureStop.Token);
                 var frameBytes = checked(options.Capture.Width * options.Capture.Height *
                                          options.ColorMode switch
                                          {
@@ -97,7 +95,10 @@ namespace RitsukageGif.Core
                                                  : 12,
                                              _ => throw new ArgumentOutOfRangeException(nameof(options)),
                                          });
-                ValidateFrame(first.Pixels, frameBytes);
+
+                var (frameSource, first) = await CaptureFirstAsync<byte[]>(options, control, CaptureFrame,
+                    captureStop.Token);
+                source = frameSource;
                 Logger.ZLogInformation(
                     $"Video capture produced its first frame: bytes={first.Pixels.Length}, liveAudioSources={audioSources.Count}");
                 process.StartInfo = BuildStartInfo(executable, options, pipes, staging, hdrStaging,
@@ -114,10 +115,8 @@ namespace RitsukageGif.Core
                 var input = process.StandardInput.BaseStream;
                 var captureCancellation = captureStop.Token;
                 var cancellation = abort.Token;
-                var frameSource = source!;
-                pump = Task.Run(() => WriteFramesAsync(input, frameSource, first.Pixels, first.CaptureTimestamp,
-                    first.Capture.Sequence, first.Capture.Metadata,
-                    options.Capture, frameBytes,
+                pump = Task.Run(() => WriteFramesAsync(frameSource, first, CaptureFrame,
+                    (pixels, _, token) => input.WriteAsync(pixels, token), options.Capture,
                     clock, control, progress, stop, captureCancellation, cancellation), cancellation);
                 audioObserver = ObserveAudioAsync(audioTasks, audioStop.Token);
                 var exited = process.WaitForExitAsync(abort.Token);
@@ -161,6 +160,11 @@ namespace RitsukageGif.Core
                 Logger.ZLogInformation(
                     $"Video recording published: outputs={destinations.Count}, frames={recorded.Encoded}, container={options.Container.ToString()}, colorMode={options.ColorMode.ToString()}");
                 return true;
+
+                byte[] CaptureFrame(IFrameSource frameInput, byte[]? spare, CancellationToken token)
+                {
+                    return CapturePixels(frameInput, spare, frameBytes, token);
+                }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancel.IsCancellationRequested &&
                                                      !started)
@@ -199,6 +203,103 @@ namespace RitsukageGif.Core
                 if (errors is not null) await errors;
                 if (File.Exists(staging)) File.Delete(staging);
                 if (hdrStaging is not null && File.Exists(hdrStaging)) File.Delete(hdrStaging);
+            }
+        }
+
+        private async Task<bool> RunNativeAsync(VideoRecordingOptions options, string outputPath,
+            IProgress<RecordingProgress>? progress, RecordingControl? control, CancellationToken stop,
+            CancellationToken cancel)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (stop.IsCancellationRequested) return false;
+            var destinations = options.GetOutputPaths(outputPath);
+            var extension = options.Container == VideoContainer.WebM ? ".webm" : ".mp4";
+            if (!Path.GetExtension(destinations[0]).Equals(extension, StringComparison.OrdinalIgnoreCase))
+                throw new NativeVideoUnavailableException();
+            var directory = Path.GetDirectoryName(destinations[0])!;
+            Directory.CreateDirectory(directory);
+            var staging = options.GetOutputPaths(Path.Combine(directory, $".{Guid.NewGuid():N}.native{extension}"));
+            control ??= new();
+            control.SetCanPause(true);
+            await using var timelineStop = stop.Register(control.RecordStop);
+            using var captureStop = CancellationTokenSource.CreateLinkedTokenSource(stop, cancel);
+            var audioSources = audioFactory?.Invoke() ?? [];
+            var started = false;
+            try
+            {
+                if (audioSources.Count > 8) throw new ArgumentOutOfRangeException(nameof(options));
+                if (!NativeVideoWriter.CanRecord(options.Container, options.ColorMode, audioSources.Count != 0))
+                    throw new NativeVideoUnavailableException();
+                foreach (var audio in audioSources) audio.Format.Validate();
+
+                var quality = 100 - options.Quality * 100 / 51;
+                var mix = options.Profile == VideoRecordingProfile.Standard && audioSources.Count > 1;
+                var tracks = mix ? 1 : audioSources.Count;
+                var sdrBytes = checked(options.Capture.Width * options.Capture.Height * 4);
+                RecordingProgress recorded;
+                using (var sdr = options.ColorMode == OutputColorMode.Hdr ? null : Open(staging[0], false))
+                using (var hdr = options.ColorMode == OutputColorMode.Sdr ? null : Open(staging[^1], true))
+                {
+                    var outputs = new NativeVideoOutputs(sdr, hdr, audioSources.Count, mix, options.Capture.Fps);
+                    var (source, first) = await CaptureFirstAsync<NativeVideoWriter.Frame>(options, control,
+                        CaptureFrame, captureStop.Token);
+                    using var owner = source;
+                    var clock = new RecordingClock(control);
+                    control.BindTimeline(clock.RawStartedAt, clock.Origin);
+                    started = true;
+                    var audioTasks = new List<Task>(audioSources.Count);
+                    try
+                    {
+                        for (var index = 0; index < audioSources.Count; index++)
+                            audioTasks.Add(outputs.RunAudioAsync(audioSources[index], index, control, captureStop));
+                        recorded = await WriteFramesAsync(source, first, CaptureFrame, outputs.WriteVideoAsync,
+                            options.Capture, clock, control, progress, stop, captureStop.Token, cancel);
+                    }
+                    finally
+                    {
+                        await captureStop.CancelAsync();
+                        await Task.WhenAll(audioTasks);
+                    }
+
+                    progress?.Report(recorded with { Stage = RecordingStage.Encoding });
+                    outputs.Finish(recorded.Encoded, cancel);
+                }
+
+                cancel.ThrowIfCancellationRequested();
+                if (staging.Any(path => !File.Exists(path) || new FileInfo(path).Length == 0))
+                    throw new InvalidDataException(UiText.Get("NoInputFrames"));
+                VideoOutputTransaction.Publish(staging, destinations, options.Overwrite);
+                progress?.Report(recorded with { Stage = RecordingStage.Complete });
+                return true;
+
+                NativeVideoWriter Open(string path, bool highRange)
+                {
+                    return NativeVideoWriter.TryCreate(path, options.Capture.Width, options.Capture.Height,
+                               options.Capture.Fps, quality, options.Container, highRange, tracks)
+                           ?? throw new NativeVideoUnavailableException();
+                }
+
+                NativeVideoWriter.Frame CaptureFrame(IFrameSource input, NativeVideoWriter.Frame spare,
+                    CancellationToken token)
+                {
+                    return input is HdrVideoFrameSource color
+                        ? color.CaptureNative(spare, token)
+                        : new(CapturePixels(input, spare.Sdr, sdrBytes, token), default);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancel.IsCancellationRequested &&
+                                                     !started)
+            {
+                return false;
+            }
+            catch (Exception) when (cancel.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancel);
+            }
+            finally
+            {
+                foreach (var path in staging) File.Delete(path);
+                foreach (var audio in audioSources) audio.Dispose();
             }
         }
 
@@ -244,24 +345,69 @@ namespace RitsukageGif.Core
             return text.ToString();
         }
 
-        private static void ValidateFrame(byte[] pixels, int expectedLength)
+        private static byte[] CapturePixels(IFrameSource source, byte[]? spare, int expectedLength,
+            CancellationToken token)
         {
+            var pixels = source is IReusableFrameSource reusable
+                ? reusable.Capture(spare, token)
+                : source.Capture(token);
             if (pixels.Length != expectedLength)
                 throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
+            return pixels;
         }
 
-        private static async Task<RecordingProgress> WriteFramesAsync(Stream stream, IFrameSource source, byte[] first,
-            long firstCaptureTimestamp, long firstCaptureSequence, object? firstMetadata,
-            RecordingOptions options, int frameBytes, RecordingClock clock, RecordingControl control,
-            IProgress<RecordingProgress>? progress,
-            CancellationToken stop, CancellationToken captureToken, CancellationToken cancel)
+        private static VideoFrame<T> CaptureCompleted<T>(IFrameSource source, T pixels, RecordingControl control)
+        {
+            var (sequence, metadata) = control.CaptureCompleted(source);
+            var timestamp = source is HdrVideoFrameSource hdr ? hdr.CaptureTimestamp : Stopwatch.GetTimestamp();
+            return new(pixels, timestamp, sequence, metadata);
+        }
+
+        private Task<(IFrameSource, VideoFrame<T>)> CaptureFirstAsync<T>(VideoRecordingOptions options,
+            RecordingControl control, Func<IFrameSource, T?, CancellationToken, T> capture, CancellationToken token)
+        {
+            return Task.Run(async () =>
+            {
+                await control.WaitWhilePausedAsync(token);
+                var source = sourceFactory(options.Capture);
+                try
+                {
+                    if (options.ColorMode != OutputColorMode.Sdr)
+                    {
+                        if (source is not IColorFrameSource color)
+                            throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
+                        source = new HdrVideoFrameSource(source, color, options);
+                    }
+
+                    T? spare = default;
+                    while (true)
+                    {
+                        await control.WaitWhilePausedAsync(token);
+                        var generation = control.Generation;
+                        if (control.IsPaused) continue;
+                        var pixels = capture(source, spare, token);
+                        token.ThrowIfCancellationRequested();
+                        var frame = CaptureCompleted(source, pixels, control);
+                        if (control.IsCurrentCapture(generation)) return (source, frame);
+                        spare = pixels;
+                    }
+                }
+                catch
+                {
+                    source.Dispose();
+                    throw;
+                }
+            }, token);
+        }
+
+        private static async Task<RecordingProgress> WriteFramesAsync<T>(IFrameSource source, VideoFrame<T> first,
+            Func<IFrameSource, T?, CancellationToken, T> capture, Func<T, int, CancellationToken, ValueTask> write,
+            RecordingOptions options, RecordingClock clock, RecordingControl control,
+            IProgress<RecordingProgress>? progress, CancellationToken stop,
+            CancellationToken captureToken, CancellationToken cancel)
         {
             var previous = first;
-            var previousTimestamp = firstCaptureTimestamp;
-            var previousSequence = firstCaptureSequence;
-            var previousMetadata = firstMetadata;
-            var reusable = source as IReusableFrameSource;
-            byte[]? spare = null;
+            T? spare = default;
             var written = 0;
             var captured = 1;
             var period = 1000.0 / options.Fps;
@@ -269,10 +415,7 @@ namespace RitsukageGif.Core
             await using var registration =
                 // ReSharper disable once AccessToModifiedClosure
                 stop.Register(() => Interlocked.CompareExchange(ref stoppedTicks, clock.ElapsedTicks, -1));
-            await stream.WriteAsync(previous, cancel);
-            control.NotifyFrameAccepted(new(TimeSpan.Zero, previousTimestamp, options.Region,
-                options.Width, options.Height, CaptureSequence: previousSequence, SourceMetadata: previousMetadata));
-            written++;
+            await WriteFrameAsync(previous);
             while (!stop.IsCancellationRequested)
                 try
                 {
@@ -280,34 +423,19 @@ namespace RitsukageGif.Core
                     if (stop.IsCancellationRequested) break;
                     var generation = control.Generation;
                     if (control.IsPaused) continue;
-                    var next = reusable?.Capture(spare, captureToken) ?? source.Capture(captureToken);
-                    var capture = control.CaptureCompleted(source);
-                    var captureTimestamp = source is HdrVideoFrameSource hdrSource
-                        ? hdrSource.CaptureTimestamp
-                        : Stopwatch.GetTimestamp();
-                    ValidateFrame(next, frameBytes);
+                    var next = CaptureCompleted(source, capture(source, spare, captureToken), control);
                     if (stop.IsCancellationRequested) break;
-                    if (!control.IsCurrentCapture(generation)) continue;
-                    var slot = (int)Math.Min(int.MaxValue - 1, Math.Floor(clock.Elapsed.TotalMilliseconds / period));
-                    while (written < slot)
+                    if (!control.IsCurrentCapture(generation))
                     {
-                        await stream.WriteAsync(previous, cancel);
-                        control.NotifyFrameAccepted(new(TimeSpan.FromSeconds(written / (double)options.Fps),
-                            previousTimestamp, options.Region, options.Width, options.Height,
-                            CaptureSequence: previousSequence, SourceMetadata: previousMetadata));
-                        written++;
+                        spare = next.Pixels;
+                        continue;
                     }
 
-                    if (reusable is not null) spare = previous;
+                    var slot = (int)Math.Min(int.MaxValue - 1, Math.Floor(clock.Elapsed.TotalMilliseconds / period));
+                    while (written < slot) await WriteFrameAsync(previous);
+                    spare = previous.Pixels;
                     previous = next;
-                    previousTimestamp = captureTimestamp;
-                    previousSequence = capture.Sequence;
-                    previousMetadata = capture.Metadata;
-                    await stream.WriteAsync(previous, cancel);
-                    control.NotifyFrameAccepted(new(TimeSpan.FromSeconds(written / (double)options.Fps),
-                        previousTimestamp, options.Region, options.Width, options.Height,
-                        CaptureSequence: previousSequence, SourceMetadata: previousMetadata));
-                    written++;
+                    await WriteFrameAsync(previous);
                     captured++;
                     var elapsed = clock.Elapsed.TotalSeconds;
                     progress?.Report(new(RecordingStage.Live, captured, written,
@@ -323,18 +451,18 @@ namespace RitsukageGif.Core
             var ticks = Interlocked.Read(ref stoppedTicks);
             var ended = ticks < 0 ? clock.Elapsed.TotalSeconds : ticks / (double)Stopwatch.Frequency;
             var finalCount = Math.Max(1, (long)Math.Ceiling(ended * options.Fps));
-            while (written < finalCount)
+            while (written < finalCount) await WriteFrameAsync(previous);
+            control.CompleteTimeline(TimeSpan.FromSeconds(ended));
+            return new(RecordingStage.Live, captured, written, ended > 0 ? captured / ended : 0, ended);
+
+            async ValueTask WriteFrameAsync(VideoFrame<T> frame)
             {
-                await stream.WriteAsync(previous, cancel);
+                await write(frame.Pixels, written, cancel);
                 control.NotifyFrameAccepted(new(TimeSpan.FromSeconds(written / (double)options.Fps),
-                    previousTimestamp, options.Region, options.Width, options.Height, CaptureSequence: previousSequence,
-                    SourceMetadata: previousMetadata));
+                    frame.Timestamp, options.Region, options.Width, options.Height,
+                    CaptureSequence: frame.Sequence, SourceMetadata: frame.Metadata));
                 written++;
             }
-
-            control.CompleteTimeline(TimeSpan.FromSeconds(ended));
-            return new(RecordingStage.Live, captured, written,
-                ended > 0 ? captured / ended : 0, ended);
         }
 
         private static ProcessStartInfo BuildStartInfo(string executable, VideoRecordingOptions options,
@@ -485,5 +613,176 @@ namespace RitsukageGif.Core
                 foreach (var argument in arguments) info.ArgumentList.Add(argument);
             }
         }
+
+        private sealed class NativeVideoOutputs(
+            NativeVideoWriter? sdr,
+            NativeVideoWriter? hdr,
+            int inputs,
+            bool mix,
+            int fps)
+        {
+            private readonly NativeAudioTracks _audio = new(sdr, hdr, inputs, mix, fps);
+            private readonly Lock _sync = new();
+
+            internal ValueTask WriteVideoAsync(NativeVideoWriter.Frame frame, int index, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                lock (_sync)
+                {
+                    sdr?.WriteVideo(frame.Sdr, index);
+                    hdr?.WriteVideo(frame.Hdr.Span, index);
+                    _audio.AdvanceVideo(index + 1, token);
+                }
+
+                return ValueTask.CompletedTask;
+            }
+
+            internal async Task RunAudioAsync(IAudioCaptureSource audio, int track, RecordingControl control,
+                CancellationTokenSource captureStop)
+            {
+                try
+                {
+                    var converter = new NativeVideoWriter.AudioConverter(audio.Format);
+                    await audio.RunAsync((bytes, token) =>
+                    {
+                        var generation = control.Generation;
+                        if (control.IsPaused) return ValueTask.CompletedTask;
+                        var stereo = converter.Convert(bytes.Span);
+                        lock (_sync)
+                            if (!token.IsCancellationRequested && control.IsCurrentCapture(generation))
+                                _audio.Write(track, stereo, token);
+
+                        return ValueTask.CompletedTask;
+                    }, captureStop.Token);
+                    if (!captureStop.IsCancellationRequested)
+                        throw new EndOfStreamException(UiText.Get("VideoAudioEnded"));
+                }
+                catch (OperationCanceledException) when (captureStop.IsCancellationRequested)
+                {
+                }
+                catch
+                {
+                    await captureStop.CancelAsync();
+                    throw;
+                }
+            }
+
+            internal void Finish(int frames, CancellationToken token)
+            {
+                lock (_sync)
+                {
+                    _audio.Finish(frames, token);
+                    token.ThrowIfCancellationRequested();
+                    sdr?.Finish();
+                    token.ThrowIfCancellationRequested();
+                    hdr?.Finish();
+                }
+            }
+        }
+
+        private sealed class NativeAudioTracks(
+            NativeVideoWriter? sdr,
+            NativeVideoWriter? hdr,
+            int inputs,
+            bool mix,
+            int fps)
+        {
+            private const int Rate = NativeVideoWriter.AudioConverter.Rate;
+            private readonly long[] _audioFrames = new long[inputs];
+            private readonly float[] _mix = mix ? new float[Rate * 2] : [];
+            private long _mixedFrames;
+            private long _videoEnd;
+
+            internal void AdvanceVideo(int frames, CancellationToken token)
+            {
+                if (_mix.Length == 0) return;
+                _videoEnd = (long)frames * Rate / fps;
+                FlushMix(Math.Min(_audioFrames.Min(), _videoEnd), token);
+            }
+
+            internal void Write(int track, ReadOnlySpan<float> stereo, CancellationToken token)
+            {
+                var position = _audioFrames[track];
+                _audioFrames[track] += stereo.Length / 2;
+                if (_mix.Length == 0)
+                {
+                    WritePcm(track, stereo);
+                    return;
+                }
+
+                // The ring holds at most one second. A stalled input contributes silence, and late
+                // samples are skipped so that the next packet keeps its position on the shared clock.
+                if (position < _mixedFrames)
+                {
+                    var skip = (int)Math.Min(stereo.Length / 2, _mixedFrames - position);
+                    stereo = stereo[(skip * 2)..];
+                    position += skip;
+                }
+
+                var gain = 1f / _audioFrames.Length;
+                while (!stereo.IsEmpty)
+                {
+                    if (position == _mixedFrames + Rate)
+                        FlushMix(_mixedFrames + Math.Min(stereo.Length / 2, Rate), token);
+                    var offset = (int)(position % Rate);
+                    var space = (int)Math.Min(Rate - offset, _mixedFrames + Rate - position);
+                    var count = Math.Min(stereo.Length, space * 2);
+                    var destination = _mix.AsSpan(offset * 2, count);
+                    for (var i = 0; i < count; i++) destination[i] += stereo[i] * gain;
+                    stereo = stereo[count..];
+                    position += count / 2;
+                }
+
+                FlushMix(Math.Min(_audioFrames.Min(), _videoEnd), token);
+            }
+
+            private void FlushMix(long end, CancellationToken token)
+            {
+                while (_mixedFrames < end)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var offset = (int)(_mixedFrames % Rate);
+                    var count = (int)Math.Min(end - _mixedFrames, Math.Min(Rate / 10, Rate - offset));
+                    var samples = _mix.AsSpan(offset * 2, count * 2);
+                    WritePcm(0, samples);
+                    samples.Clear();
+                    _mixedFrames += count;
+                }
+            }
+
+            private void WritePcm(int track, ReadOnlySpan<float> stereo)
+            {
+                var frames = stereo.Length / 2;
+                sdr?.WriteAudio(track, stereo, frames);
+                hdr?.WriteAudio(track, stereo, frames);
+            }
+
+            internal void Finish(int frames, CancellationToken token)
+            {
+                // Loopback devices may produce no PCM before a short recording stops.
+                var target = (long)frames * Rate / fps;
+                if (_mix.Length != 0)
+                {
+                    FlushMix(target, token);
+                }
+                else
+                {
+                    float[]? silence = null;
+                    for (var track = 0; track < _audioFrames.Length; track++)
+                        while (_audioFrames[track] < target)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            silence ??= new float[Rate / 10 * 2];
+                            var count = (int)Math.Min(silence.Length / 2, target - _audioFrames[track]);
+                            WritePcm(track, silence.AsSpan(0, count * 2));
+                            _audioFrames[track] += count;
+                        }
+                }
+            }
+        }
+
+        private sealed class NativeVideoUnavailableException : Exception;
+
+        private readonly record struct VideoFrame<T>(T Pixels, long Timestamp, long Sequence, object? Metadata);
     }
 }

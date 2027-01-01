@@ -27,11 +27,12 @@ namespace RitsukageGif.Desktop
         private static RecordingCameraSlot RestoreSlot(ScreenshotRecordingCameraSlotPreferences preferences,
             IReadOnlyList<RecordingCameraDevice> devices, RecordingCameraDevice? defaultDevice)
         {
+            var saved = preferences.DeviceId;
             return new()
             {
-                Device = preferences.DeviceId is null
+                Device = saved is null
                     ? defaultDevice
-                    : devices.FirstOrDefault(device => device.Id == preferences.DeviceId),
+                    : devices.FirstOrDefault(device => RecordingCameraNative.Matches(device, saved)),
                 Shape = preferences.Shape,
                 Size = preferences.Size,
                 BorderColor = new(preferences.BorderColor),

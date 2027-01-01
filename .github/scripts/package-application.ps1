@@ -92,7 +92,7 @@ Architecture: $debArchitecture
 Maintainer: OLC
 Section: graphics
 Priority: optional
-Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, zlib1g, libicu74, libssl3t64, libfontconfig1, libfreetype6, libx11-6, libxtst6, libxext6, libxcomposite1, libxfixes3, libxrandr2, libice6, libsm6, libgtk-3-0t64, libglib2.0-0t64, libpipewire-0.3-0t64, libspa-0.2-modules, libjson-glib-1.0-0, libatspi2.0-0, xdg-desktop-portal, tesseract-ocr, tesseract-ocr-eng, pulseaudio-utils, libsecret-tools
+Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, zlib1g, libicu74, libssl3t64, libfontconfig1, libfreetype6, libx11-6, libxtst6, libxext6, libxcomposite1, libxfixes3, libxrandr2, libice6, libsm6, libgtk-3-0t64, libglib2.0-0t64, libpipewire-0.3-0t64, libspa-0.2-modules, libjson-glib-1.0-0, libatspi2.0-0, xdg-desktop-portal, libtesseract5, tesseract-ocr-eng, libpulse0, libsecret-1-0, libespeak-ng1, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly
 Description: Screen and window animation recorder
 "@ | Set-Content -LiteralPath (Join-Path $control 'control') -Encoding utf8NoBOM
     @'

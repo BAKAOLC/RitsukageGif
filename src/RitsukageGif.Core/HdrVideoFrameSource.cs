@@ -34,18 +34,7 @@ namespace RitsukageGif.Core
 
         public byte[] Capture(byte[]? destination, CancellationToken token)
         {
-            var frames = source.CaptureFrames(token);
-            CaptureTimestamp = frames.TimestampTicks;
-            var hdr = frames.Hdr ?? throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
-            HdrAlphaMode = hdr.AlphaMode;
-            SdrAlphaMode = frames.Sdr.AlphaMode;
-            if (hdr.PixelFormat != CapturePixelFormat.Rgba16FloatScRgb ||
-                hdr.Width != options.Capture.Width || hdr.Height != options.Capture.Height ||
-                hdr.Stride < checked(hdr.Width * 8) || hdr.Pixels.Length < (long)hdr.Stride * hdr.Height)
-                throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
-            if (options.Profile == VideoRecordingProfile.Standard && !hdr.ColorInfo.IsHdrSource &&
-                !hdr.ColorRegions.Any(region => region.ColorInfo.IsHdrSource))
-                throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
+            var (hdr, originalSdr) = CaptureFrames(token);
             var both = options.ColorMode == OutputColorMode.Both;
             if (options.Profile == VideoRecordingProfile.ReviewIntermediate)
             {
@@ -54,17 +43,13 @@ namespace RitsukageGif.Core
                 var lossless = destination is not null && destination.Length == length64
                     ? destination
                     : new byte[length64];
-                if (both && (frames.Sdr.PixelFormat != CapturePixelFormat.Bgra8Srgb ||
-                             frames.Sdr.Width != hdr.Width || frames.Sdr.Height != hdr.Height ||
-                             frames.Sdr.Stride < hdr.Width * 4))
-                    throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
                 for (var y = 0; y < hdr.Height; y++)
                 {
                     token.ThrowIfCancellationRequested();
                     hdr.Pixels.Span.Slice(y * hdr.Stride, hdr.Width * 8)
                         .CopyTo(lossless.AsSpan(y * stride64));
                     if (!both) continue;
-                    var low = frames.Sdr.Pixels.Span.Slice(y * frames.Sdr.Stride, hdr.Width * 4);
+                    var low = originalSdr.Pixels.Span.Slice(y * originalSdr.Stride, hdr.Width * 4);
                     var row = lossless.AsSpan(y * stride64 + hdr.Width * 8, hdr.Width * 8);
                     for (var x = 0; x < hdr.Width; x++)
                     {
@@ -110,6 +95,88 @@ namespace RitsukageGif.Core
                 }
             });
             return output;
+        }
+
+        private (CapturedFrame Hdr, CapturedFrame Sdr) CaptureFrames(CancellationToken token)
+        {
+            var (sdr, hdr, timestamp) = source.CaptureFrames(token);
+            CaptureTimestamp = timestamp;
+            if (hdr is null) throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
+            if (hdr.PixelFormat != CapturePixelFormat.Rgba16FloatScRgb ||
+                hdr.Width != options.Capture.Width || hdr.Height != options.Capture.Height ||
+                hdr.Stride < checked(hdr.Width * 8) ||
+                hdr.Pixels.Length < (long)hdr.Stride * hdr.Height)
+                throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
+            if (options.Profile == VideoRecordingProfile.Standard && !hdr.ColorInfo.IsHdrSource &&
+                !hdr.ColorRegions.Any(region => region.ColorInfo.IsHdrSource))
+                throw new NotSupportedException(UiText.Get("HdrRecordingUnavailable"));
+            if (options is { ColorMode: OutputColorMode.Both, Profile: VideoRecordingProfile.ReviewIntermediate } &&
+                (sdr.PixelFormat != CapturePixelFormat.Bgra8Srgb || sdr.Width != hdr.Width ||
+                 sdr.Height != hdr.Height ||
+                 sdr.Stride < hdr.Width * 4 || sdr.Pixels.Length < (long)sdr.Stride * hdr.Height))
+                throw new InvalidDataException(UiText.Get("InvalidFrameBuffer"));
+            HdrAlphaMode = hdr.AlphaMode;
+            SdrAlphaMode = sdr.AlphaMode;
+            return (hdr, sdr);
+        }
+
+        internal NativeVideoWriter.Frame CaptureNative(NativeVideoWriter.Frame spare, CancellationToken token)
+        {
+            var (hdr, sdr) = CaptureFrames(token);
+            byte[]? low = null;
+            if (options.ColorMode == OutputColorMode.Both)
+            {
+                low = spare.Sdr ?? new byte[checked(hdr.Width * hdr.Height * 4)];
+                if (options.Profile == VideoRecordingProfile.ReviewIntermediate)
+                {
+                    var rowBytes = hdr.Width * 4;
+                    for (var y = 0; y < hdr.Height; y++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        sdr.Pixels.Span.Slice(y * sdr.Stride, rowBytes).CopyTo(low.AsSpan(y * rowBytes));
+                    }
+                }
+                else
+                {
+                    sdr = HdrToneMapping.Map(hdr, options.ToneMap, low, token);
+                }
+
+                if (sdr.AlphaMode == CaptureAlphaMode.Straight)
+                    for (var x = 0; x < low.Length; x += 4)
+                    {
+                        var alpha = low[x + 3];
+                        if (alpha == 255) continue;
+                        low[x] = (byte)((low[x] * alpha + 127) / 255);
+                        low[x + 1] = (byte)((low[x + 1] * alpha + 127) / 255);
+                        low[x + 2] = (byte)((low[x + 2] * alpha + 127) / 255);
+                    }
+            }
+
+            var stride = hdr.Width * 8;
+            var length = checked(stride * hdr.Height);
+            // CapturedFrame keeps its pixels valid across captures. Hand compact FP16 frames directly to the encoder.
+            if (hdr.Stride == stride && hdr.AlphaMode != CaptureAlphaMode.Straight)
+                return new(low, hdr.Pixels[..length], spare.PackedHdr);
+
+            var output = spare.PackedHdr ?? new byte[length];
+            for (var y = 0; y < hdr.Height; y++)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = output.AsSpan(y * stride, stride);
+                hdr.Pixels.Span.Slice(y * hdr.Stride, stride).CopyTo(row);
+                if (hdr.AlphaMode != CaptureAlphaMode.Straight) continue;
+                var values = MemoryMarshal.Cast<byte, Half>(row);
+                for (var x = 0; x < values.Length; x += 4)
+                {
+                    var alpha = Math.Clamp(Finite((float)values[x + 3]), 0, 1);
+                    if (alpha >= 1) continue;
+                    values[x] = (Half)((float)values[x] * alpha);
+                    values[x + 1] = (Half)((float)values[x + 1] * alpha);
+                    values[x + 2] = (Half)((float)values[x + 2] * alpha);
+                }
+            }
+
+            return new(low, output, output);
         }
 
         private static float Finite(float value)

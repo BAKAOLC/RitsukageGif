@@ -10,8 +10,8 @@ namespace RitsukageGif.Desktop
     // ReSharper disable once ClassCannotBeInstantiated
     internal sealed partial class PinnedImageWindow
     {
-        private PinnedColorMatrixState _colorMatrixState;
         private PinnedImageContent? _colorContent;
+        private PinnedColorMatrixState _colorMatrixState;
         private byte[]? _colorSourcePng;
         internal Action<IPinnedWindow, double>? OpacityAdjustmentRequested { get; set; }
 
@@ -253,7 +253,7 @@ namespace RitsukageGif.Desktop
             return PinnedImageContent.FromHdr(png, preview, transformed);
         }
 
-        private static (byte[] Png, CapturedFrame? Hdr) ProcessOutputSource(byte[] png, CapturedFrame? hdr,
+        internal static (byte[] Png, CapturedFrame? Hdr) ProcessOutputSource(byte[] png, CapturedFrame? hdr,
             PinnedColorMatrixState state, CancellationToken token)
         {
             if (state.Matrix is not { } matrix) return (png, hdr);

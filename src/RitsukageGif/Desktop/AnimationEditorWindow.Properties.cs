@@ -20,6 +20,8 @@ namespace RitsukageGif.Desktop
         private readonly TextBox _color = new() { Text = "#FFFFFFFF", Width = 110 };
         private readonly CompactNumberInput _colors = Number(256, 2, 256);
         private readonly CompactNumberInput _contrast = Number(100, 0, 800);
+        private readonly CompactNumberInput _delayOffset = Number(10, -86400000, 86400000);
+        private readonly CompactNumberInput _delayScale = Number(100, 1, 10000);
 
         private readonly Button _discardDraft = new();
 
@@ -66,6 +68,10 @@ namespace RitsukageGif.Desktop
         private readonly CompactNumberInput _opacity = Number(100, 0, 100);
 
         private readonly ContentControl _propertyContent = new();
+
+        private readonly ContentControl _propertyIcon = new()
+            { Margin = new(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = AppTheme.Accent };
+
         private readonly TextBlock _propertyTitle = new() { FontWeight = FontWeight.SemiBold };
 
         private readonly TextBox _text = new()
@@ -81,15 +87,16 @@ namespace RitsukageGif.Desktop
         {
             var root = new Grid
                 { Name = "AnimationProperties", RowDefinitions = new("Auto,*,Auto") };
-            _propertyTitle.Margin = new(10, 10, 10, 8);
-            var heading = new DockPanel { Background = AppTheme.SurfaceTint };
+            _propertyTitle.Margin = new(8, 0);
+            _propertyTitle.VerticalAlignment = VerticalAlignment.Center;
+            _propertyTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            var heading = new DockPanel { Background = AppTheme.SurfaceTint, Height = 36 };
             var close = ActionButton("AnimationCloseProperties", () =>
             {
                 SetPropertiesVisible(false);
                 return Task.CompletedTask;
             });
-            close.Classes.Add("icon-button");
-            close.Classes.Add("Secondary");
+            ConfigureIconButton(close, 30);
             close.Content = new Path
             {
                 Data = IconCatalog.GetGeometry("AnimationPropertyCloseProperties"), Stroke = AppTheme.Muted,
@@ -99,6 +106,8 @@ namespace RitsukageGif.Desktop
             close.Bind(ToolTip.TipProperty, LiveText.Resource("AnimationCloseProperties"));
             DockPanel.SetDock(close, Dock.Right);
             heading.Children.Add(close);
+            DockPanel.SetDock(_propertyIcon, Dock.Left);
+            heading.Children.Add(_propertyIcon);
             heading.Children.Add(_propertyTitle);
             root.Children.Add(heading);
             var scroll = Scroll(_propertyContent);
@@ -154,18 +163,19 @@ namespace RitsukageGif.Desktop
             _color.LostFocus += (_, _) => UpdateBrush();
             _brush.LostFocus += (_, _) => UpdateBrush();
             _filled.IsCheckedChanged += (_, _) => _canvas.Filled = _filled.IsChecked == true;
-            ShowProperties("AnimationFrames");
+            ShowProperties("AnimationFrames", false);
             UpdateDraftActions();
             return new()
             {
                 Background = AppTheme.Surface, BorderBrush = AppTheme.Outline,
-                BorderThickness = new(1), CornerRadius = new(6), ClipToBounds = true, Margin = new(8, 0, 0, 0),
+                BorderThickness = new(1, 0, 0, 0), ClipToBounds = true,
                 Child = root,
             };
         }
 
         private void UpdateDraftActions()
         {
+            UpdateHistoryCommands();
             _draftFooter.IsVisible = _canvas.HasChanges || _propertyMode is
                 "AnimationText" or "AnimationImageProperties" or "AnimationSelect" or
                 "AnimationBrush" or "AnimationEraser" or "AnimationLine" or "AnimationArrow" or "AnimationRectangle"
@@ -197,17 +207,21 @@ namespace RitsukageGif.Desktop
 
         private void ShowProperties(string mode, bool reveal = true)
         {
-            if (reveal) SetPropertiesVisible(true);
             _propertyMode = mode;
-            _propertyTitle.Bind(TextBlock.TextProperty, LiveText.Resource(mode));
-            _canvas.Tool = AnimationEditorTool.Select;
-            foreach (var (key, button) in _toolButtons)
+            if (reveal)
             {
-                button.Classes.Set("active-tool", key == mode);
-                button.Classes.Set("Primary", key == mode);
-                button.Classes.Set("Secondary", key != mode);
+                StopPlayback();
+                SetPropertiesVisible(true);
+            }
+            else
+            {
+                UpdateToolHighlight();
             }
 
+            _propertyTitle.Bind(TextBlock.TextProperty,
+                LiveText.Resource(mode == "AnimationFrames" ? "AnimationTiming" : mode));
+            _propertyIcon.Content = ToolbarIcon.Create(_propertyIcon, (string)_toolButtons[mode].Tag!);
+            _canvas.Tool = AnimationEditorTool.Select;
             var panel = Page();
             _propertyContent.Content = panel;
             switch (mode)
@@ -228,6 +242,21 @@ namespace RitsukageGif.Desktop
                         return MutateAsync(d => d.SetIterations(loops));
                     }));
                     Hint(panel, "AnimationTimingHint");
+                    break;
+                case "AnimationAdjustDelay":
+                case "AnimationScaleDelay":
+                    var scale = mode == "AnimationScaleDelay";
+                    panel.Children.Add(scale
+                        ? Row("AnimationDelayScale", _delayScale)
+                        : Row("AnimationDelayOffset", _delayOffset));
+                    panel.Children.Add(ActionButton("AnimationApplyTiming", () =>
+                    {
+                        var frames = SelectedFrames();
+                        if (!HasFrameSelection(frames)) return Task.CompletedTask;
+                        var offset = scale ? 0 : Value(_delayOffset);
+                        var percent = scale ? Value(_delayScale) : 100;
+                        return MutateAsync(d => d.AdjustDelay(frames, offset, percent));
+                    }));
                     break;
                 case "AnimationResize":
                     panel.Children.Add(FieldPair("AnimationWidth", _width, "AnimationHeight", _height));
@@ -428,13 +457,13 @@ namespace RitsukageGif.Desktop
                 "AnimationGrayscale" => ToolbarIcon.GetDefinition("AnimationPropertyGrayscale"),
                 "AnimationInvert" =>
                     ToolbarIcon.GetDefinition("AnimationPropertyInvert"),
-                "AnimationAddText" => RibbonIcon("AnimationAddText"),
-                "AnimationAddImage" => RibbonIcon("AnimationAddImage"),
+                "AnimationAddText" => ToolbarIcon.GetDefinition("AnimationAddText"),
+                "AnimationAddImage" => ToolbarIcon.GetDefinition("AnimationAddImage"),
                 "AnimationUpdateText" or "AnimationUpdateImage" => ToolbarIcon.GetDefinition(
                     "AnimationPropertyUpdateText"),
                 "AnimationBringFront" => ToolbarIcon.GetDefinition("AnimationPropertyBringFront"),
                 "AnimationSendBack" => ToolbarIcon.GetDefinition("AnimationPropertySendBack"),
-                _ => RibbonIcon("AnimationDelete"),
+                _ => ToolbarIcon.GetDefinition("AnimationDelete"),
             };
             return WithActionIcon(button, key, geometry,
                 key is "AnimationBringFront" or "AnimationSendBack" or "AnimationDeleteLayer" ? null : caption);

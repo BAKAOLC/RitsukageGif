@@ -5,7 +5,6 @@ using System.Text;
 
 namespace RitsukageGif.Desktop
 {
-    // image2pipe carries the negotiated camera dimensions without probing or opening the device twice.
     internal sealed class RecordingCameraSource : IAsyncDisposable
     {
         private static readonly ILogger Logger = LogHub.GetLogger("Desktop.RecordingCamera");
@@ -17,10 +16,13 @@ namespace RitsukageGif.Desktop
         private PreviewFrame? _latest;
         private long _updated;
 
-        private RecordingCameraSource(string executable, RecordingCameraDevice device, CancellationToken token)
+        private RecordingCameraSource(RecordingCameraDevice device, CancellationToken token)
         {
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _reader = Task.Run(() => ReadAsync(executable, device), CancellationToken.None);
+            _reader = device.InputFormat == RecordingCameraNative.Format
+                ? Task.Factory.StartNew(() => ReadAsync(device), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()
+                : Task.Run(() => ReadAsync(device), CancellationToken.None);
         }
 
         private string? Failure { get; set; }
@@ -49,9 +51,7 @@ namespace RitsukageGif.Desktop
         internal static async Task<RecordingCameraSource> CreateAsync(RecordingCameraDevice device,
             CancellationToken token, CancellationToken startupToken = default)
         {
-            var executable = FfmpegEncoder.FindExecutable()
-                             ?? throw new IOException("FFmpeg is unavailable.");
-            var source = new RecordingCameraSource(executable, device, token);
+            var source = new RecordingCameraSource(device, token);
             try
             {
                 await source._firstFrame.Task.WaitAsync(startupToken).ConfigureAwait(false);
@@ -77,16 +77,24 @@ namespace RitsukageGif.Desktop
                 ObjectDisposedException.ThrowIf(_disposed != 0, this);
                 if (Failure is { } failure) throw new IOException(failure);
                 if (_latest is not null && Stopwatch.GetElapsedTime(_updated) > TimeSpan.FromSeconds(5))
-                    throw new IOException("Camera stream is not producing frames.");
+                    throw new IOException(UiText.Get("RecordingCameraUnavailable"));
                 return _latest?.Retain();
             }
         }
 
-        private async Task ReadAsync(string executable, RecordingCameraDevice device)
+        private async Task ReadAsync(RecordingCameraDevice device)
         {
             var token = _stop.Token;
             try
             {
+                if (device.InputFormat == RecordingCameraNative.Format)
+                {
+                    RecordingCameraNative.Capture(device, Publish, token);
+                    return;
+                }
+
+                var executable = FfmpegEncoder.FindExecutable()
+                                 ?? throw new IOException(UiText.Get("RecordingCameraUnavailable"));
                 using var process = new Process();
                 process.StartInfo = RecordingCameraProcess.StartInfo(executable);
                 foreach (var argument in new[]
@@ -106,8 +114,8 @@ namespace RitsukageGif.Desktop
                 {
                     await using var stream = new BufferedStream(process.StandardOutput.BaseStream, 65536);
                     var lineBuffer = new byte[1];
-                    while (await ReadFrameAsync(stream, lineBuffer, token).ConfigureAwait(false))
-                        _firstFrame.TrySetResult();
+                    while (await ReadFrameAsync(stream, lineBuffer, token).ConfigureAwait(false) is { } frame)
+                        Publish(frame);
                     await process.WaitForExitAsync(token).ConfigureAwait(false);
                     var detail = await errors.ConfigureAwait(false);
                     throw new IOException(process.ExitCode == 0
@@ -139,10 +147,11 @@ namespace RitsukageGif.Desktop
             }
         }
 
-        private async Task<bool> ReadFrameAsync(Stream stream, byte[] lineBuffer, CancellationToken token)
+        private static async Task<PreviewFrame?> ReadFrameAsync(Stream stream, byte[] lineBuffer,
+            CancellationToken token)
         {
             var magic = await ReadLineAsync(stream, lineBuffer, token).ConfigureAwait(false);
-            if (magic is null) return false;
+            if (magic is null) return null;
             if (magic != "P7") throw new InvalidDataException("Invalid camera PAM frame.");
             var width = 0;
             var height = 0;
@@ -177,13 +186,6 @@ namespace RitsukageGif.Desktop
                     .WaitAsync(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
                 for (var index = 0; index < length; index += 4)
                     (pixels[index], pixels[index + 2]) = (pixels[index + 2], pixels[index]);
-                var frame = new PreviewFrame(pixels, width, height, 0);
-                lock (_gate)
-                {
-                    _latest?.Dispose();
-                    _latest = frame;
-                    _updated = Stopwatch.GetTimestamp();
-                }
             }
             catch
             {
@@ -191,8 +193,20 @@ namespace RitsukageGif.Desktop
                 throw;
             }
 
+            return new(pixels, width, height, 0);
+        }
+
+        private void Publish(PreviewFrame frame)
+        {
+            lock (_gate)
+            {
+                _latest?.Dispose();
+                _latest = frame;
+                _updated = Stopwatch.GetTimestamp();
+            }
+
+            _firstFrame.TrySetResult();
             FrameAvailable?.Invoke();
-            return true;
         }
 
         private static async Task<string?> ReadLineAsync(Stream stream, byte[] buffer, CancellationToken token)

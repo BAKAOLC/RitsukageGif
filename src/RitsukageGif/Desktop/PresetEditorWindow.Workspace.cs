@@ -10,96 +10,141 @@ namespace RitsukageGif.Desktop
 {
     internal sealed partial class PresetEditorWindow
     {
+        private readonly Button _chooseWorkspace = new()
+        {
+            [!ContentProperty] = LiveText.Resource("EditorOpenWorkspace"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center, Margin = new(10, 4),
+            VerticalAlignment = VerticalAlignment.Top, Height = 30,
+        };
+
+        private readonly StackPanel _openFiles = new() { Spacing = 1 };
+        private readonly Button _refreshWorkspace = IconButton("EditorRefreshWorkspace", 26, AppTheme.Muted);
+
+        private readonly Grid _workspaceLayout = new()
+            { Name = "ScriptWorkspaceLayout", ColumnDefinitions = new("210,4,*") };
+
         private readonly HashSet<TreeViewItem> _workspaceLoaded = [];
+
+        private readonly Border _workspacePane = new()
+            { Name = "ScriptWorkspacePane", Background = AppTheme.SurfaceTint };
+
         private readonly DispatcherTimer _workspaceRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+
+        private readonly GridSplitter _workspaceSplitter = new()
+        {
+            Name = "ScriptWorkspaceSplitter", Focusable = true,
+            ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            Background = AppTheme.Outline, Cursor = new(StandardCursorType.SizeWestEast),
+        };
 
         private readonly TextBlock _workspaceTitle = new()
         {
-            FontSize = 13, Foreground = AppTheme.Muted, FontWeight = FontWeight.SemiBold,
+            FontSize = 12, Foreground = AppTheme.Muted, FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(8, 6),
         };
 
         private readonly TreeView _workspaceTree = new();
+        private double _sidebarWidth = 210;
         private bool _workspaceDisposed;
 
         private HashSet<string> _workspaceExpanded = new(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal);
 
-        private Grid? _workspaceLayout;
-
-        private Border? _workspacePane;
         private string? _workspacePath;
         private int _workspaceRevision;
-        private GridSplitter? _workspaceSplitter;
         private FileSystemWatcher? _workspaceWatcher;
 
-        private Border CreateWorkspacePane()
+        private Grid CreateWorkspacePane()
         {
-            if (_workspacePane is not null) return _workspacePane;
-            var panel = new DockPanel();
-            var heading = new DockPanel();
-            var refresh = new Button
+            var panel = new Grid { RowDefinitions = new("34,Auto,34,*") };
+            var editors = new DockPanel { Margin = new(4, 0) };
+            var add = IconButton("EditorNew", 26, AppTheme.Muted);
+            add.Bind(ToolTip.TipProperty, LiveText.Resource("EditorNew"));
+            add.Click += (_, _) => NewDocument();
+            _fileButtons.Add(add);
+            DockPanel.SetDock(add, Dock.Right);
+            editors.Children.Add(add);
+            editors.Children.Add(new TextBlock
             {
-                Content = ToolbarIcon("EditorRefreshWorkspace"), MinHeight = 28, MinWidth = 28,
-                Padding = new(3, 0), Margin = new(0, 3, 4, 3),
-            };
-            refresh.Classes.Add("icon-button");
-            refresh.Bind(ToolTip.TipProperty, LiveText.Resource("EditorRefreshWorkspace"));
-            refresh.Click += (_, _) => RefreshWorkspace();
-            DockPanel.SetDock(refresh, Dock.Right);
-            heading.Children.Add(refresh);
-            heading.Children.Add(_workspaceTitle);
-            DockPanel.SetDock(heading, Dock.Top);
-            panel.Children.Add(heading);
-            panel.Children.Add(new ScrollViewer
-            {
-                Content = _workspaceTree, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                [!TextBlock.TextProperty] = LiveText.Resource("EditorOpenEditors"), Margin = new(8, 0),
+                FontWeight = FontWeight.SemiBold, FontSize = 12, Foreground = AppTheme.Muted,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
             });
+            panel.Children.Add(editors);
+            var open = new ScrollViewer
+            {
+                Content = _openFiles, Margin = new(6, 0, 6, 6), MaxHeight = 142,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            };
+            Grid.SetRow(open, 1);
+            panel.Children.Add(open);
+
+            var heading = new DockPanel { Margin = new(4, 0) };
+            _refreshWorkspace.IsVisible = false;
+            _refreshWorkspace.Bind(ToolTip.TipProperty, LiveText.Resource("EditorRefreshWorkspace"));
+            _refreshWorkspace.Click += (_, _) => RefreshWorkspace();
+            DockPanel.SetDock(_refreshWorkspace, Dock.Right);
+            heading.Children.Add(_refreshWorkspace);
+            _workspaceTitle.Text = UiText.Get("EditorWorkspace");
+            heading.Children.Add(_workspaceTitle);
+            var header = new Border
+            {
+                BorderThickness = new(0, 1, 0, 0), BorderBrush = AppTheme.Outline, Child = heading,
+            };
+            Grid.SetRow(header, 2);
+            panel.Children.Add(header);
+            _chooseWorkspace.Click += async (_, _) => await Guard(OpenWorkspaceAsync);
+            _fileButtons.Add(_chooseWorkspace);
+            Grid.SetRow(_chooseWorkspace, 3);
+            panel.Children.Add(_chooseWorkspace);
+            _workspaceTree.IsVisible = false;
+            Grid.SetRow(_workspaceTree, 3);
+            panel.Children.Add(_workspaceTree);
             _workspaceRefreshTimer.Tick += (_, _) =>
             {
                 _workspaceRefreshTimer.Stop();
                 RefreshWorkspace();
             };
-            _workspacePane = new()
-            {
-                Name = "ScriptWorkspacePane", IsVisible = false,
-                Background = AppTheme.SurfaceTint,
-                BorderBrush = AppTheme.Outline,
-                BorderThickness = new(0, 0, 1, 0), Child = panel,
-            };
-            return _workspacePane;
+            return panel;
         }
 
         private Grid CreateWorkspaceLayout(Control editorPane)
         {
-            var layout = new Grid { Name = "ScriptWorkspaceLayout", ColumnDefinitions = new("0,0,*") };
-            _workspaceLayout = layout;
-            layout.ColumnDefinitions[2].MinWidth = 360;
-            var workspace = CreateWorkspacePane();
-            layout.Children.Add(workspace);
-            _workspaceSplitter = new()
-            {
-                Name = "ScriptWorkspaceSplitter", IsVisible = false, Focusable = true,
-                ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
-                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
-                Background = AppTheme.Outline, Cursor = new(StandardCursorType.SizeWestEast),
-            };
+            _workspaceLayout.ColumnDefinitions[0].MinWidth = 160;
+            _workspaceLayout.ColumnDefinitions[2].MinWidth = 360;
+            _workspacePane.Child = CreateWorkspacePane();
+            _workspaceLayout.Children.Add(_workspacePane);
+            _sidebarButton.Content = ToolbarIcon("EditorToggleSidebar", AppTheme.Accent);
             Grid.SetColumn(_workspaceSplitter, 1);
-            layout.Children.Add(_workspaceSplitter);
+            _workspaceLayout.Children.Add(_workspaceSplitter);
             Grid.SetColumn(editorPane, 2);
-            layout.Children.Add(editorPane);
-            layout.SizeChanged += (_, _) => ConstrainWorkspaceWidth();
-            return layout;
+            _workspaceLayout.Children.Add(editorPane);
+            _workspaceLayout.SizeChanged += (_, _) => ConstrainWorkspaceWidth();
+            return _workspaceLayout;
+        }
+
+        private void ToggleSidebar()
+        {
+            var column = _workspaceLayout.ColumnDefinitions[0];
+            var show = !_workspacePane.IsVisible;
+            if (!show) _sidebarWidth = column.ActualWidth;
+            _workspacePane.IsVisible = _workspaceSplitter.IsVisible = show;
+            column.MinWidth = show ? 160 : 0;
+            column.Width = new(show ? _sidebarWidth : 0);
+            _workspaceLayout.ColumnDefinitions[1].Width = new(show ? 4 : 0);
+            _sidebarButton.Content = ToolbarIcon("EditorToggleSidebar", show ? AppTheme.Accent : AppTheme.Ink);
+            ConstrainWorkspaceWidth();
+            _editor.Focus();
         }
 
         private void ConstrainWorkspaceWidth()
         {
-            if (_workspaceLayout is not { Bounds.Width: > 0 } layout || _workspacePane is not { IsVisible: true })
-                return;
-            var column = layout.ColumnDefinitions[0];
-            var maximum = Math.Max(160, Math.Min(480, layout.Bounds.Width - 366));
+            if (_workspaceLayout.Bounds.Width <= 0 || !_workspacePane.IsVisible) return;
+            var column = _workspaceLayout.ColumnDefinitions[0];
+            var maximum = Math.Clamp(_workspaceLayout.Bounds.Width - 364, 160, 480);
             column.MaxWidth = maximum;
             if (column.Width.IsAbsolute && column.Width.Value > maximum)
                 column.Width = new(maximum);
@@ -121,26 +166,18 @@ namespace RitsukageGif.Desktop
             try
             {
                 var directory = new DirectoryInfo(Path.GetFullPath(path));
-                if (!directory.Exists) throw new DirectoryNotFoundException(directory.FullName);
                 StopWorkspaceWatcher();
                 _workspacePath = directory.FullName;
                 _workspaceExpanded.Clear();
                 _workspaceTree.Items.Clear();
-                var pane = CreateWorkspacePane();
-                if (!pane.IsVisible && _workspaceLayout is { } layout)
-                {
-                    layout.ColumnDefinitions[0].MinWidth = 160;
-                    layout.ColumnDefinitions[0].Width = new(220);
-                    layout.ColumnDefinitions[1].Width = new(6);
-                    _workspaceSplitter!.IsVisible = true;
-                }
-
-                pane.IsVisible = true;
-                ConstrainWorkspaceWidth();
+                if (!_workspacePane.IsVisible) ToggleSidebar();
+                _chooseWorkspace.IsVisible = false;
+                _workspaceTree.IsVisible = _refreshWorkspace.IsVisible = true;
+                UpdateBreadcrumb();
                 _workspaceTitle.Text = directory.Name.Length == 0 ? directory.FullName : directory.Name;
                 ToolTip.SetTip(_workspaceTitle, UiText.Get("EditorWorkspace") + ": " + directory.FullName);
                 RefreshWorkspace();
-                StartWorkspaceWatcher(directory.FullName);
+                _ = Guard(() => StartWorkspaceWatcherAsync(directory.FullName));
                 Logger.ZLogInformation($"Script workspace opened.");
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
@@ -163,27 +200,37 @@ namespace RitsukageGif.Desktop
             _ = Guard(() => PopulateWorkspaceAsync(path, null, revision));
         }
 
-        private void StartWorkspaceWatcher(string path)
+        private async Task StartWorkspaceWatcherAsync(string path)
         {
-            var watcher = new FileSystemWatcher(path)
+            var watcher = await Task.Run(() =>
             {
-                IncludeSubdirectories = true,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
-            };
+                var monitor = new FileSystemWatcher(path)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                };
+                try
+                {
+                    monitor.Created += WorkspaceChanged;
+                    monitor.Deleted += WorkspaceChanged;
+                    monitor.Renamed += WorkspaceChanged;
+                    monitor.Error += WorkspaceWatcherError;
+                    monitor.EnableRaisingEvents = true;
+                    return monitor;
+                }
+                catch
+                {
+                    monitor.Dispose();
+                    throw;
+                }
+            });
+            if (_workspaceDisposed || _workspacePath != path || _workspaceWatcher is not null)
+            {
+                watcher.Dispose();
+                return;
+            }
+
             _workspaceWatcher = watcher;
-            watcher.Created += WorkspaceChanged;
-            watcher.Deleted += WorkspaceChanged;
-            watcher.Renamed += WorkspaceChanged;
-            watcher.Error += WorkspaceWatcherError;
-            try
-            {
-                watcher.EnableRaisingEvents = true;
-            }
-            catch
-            {
-                StopWorkspaceWatcher();
-                throw;
-            }
         }
 
         private void WorkspaceChanged(object sender, FileSystemEventArgs args)
@@ -241,19 +288,25 @@ namespace RitsukageGif.Desktop
             }
         }
 
+        private static bool IsScriptFile(string path)
+        {
+            return path.EndsWith(".rgs", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(".rgpreset", StringComparison.OrdinalIgnoreCase);
+        }
+
         private async Task PopulateWorkspaceAsync(string path, TreeViewItem? parent, int revision)
         {
             try
             {
-                var entries = await Task.Run(() => new DirectoryInfo(path).EnumerateFileSystemInfos()
+                var entries = await WithLoadingProgressAsync(Task.Run(() => new DirectoryInfo(path)
+                    .EnumerateFileSystemInfos()
                     .Where(entry => (entry.Attributes & FileAttributes.Directory) != 0
                         ? (entry.Attributes & FileAttributes.ReparsePoint) == 0
-                        : entry.Extension.Equals(".rgs", StringComparison.OrdinalIgnoreCase) ||
-                          entry.Extension.Equals(".rgpreset", StringComparison.OrdinalIgnoreCase))
+                        : IsScriptFile(entry.Name))
                     .OrderByDescending(entry => (entry.Attributes & FileAttributes.Directory) != 0)
                     .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
                     .Select(entry => (entry.FullName, entry.Name,
-                        Directory: (entry.Attributes & FileAttributes.Directory) != 0)).ToArray());
+                        Directory: (entry.Attributes & FileAttributes.Directory) != 0)).ToArray()), path);
                 if (_allowClose || _workspaceDisposed || revision != _workspaceRevision) return;
                 var items = parent?.Items ?? _workspaceTree.Items;
                 items.Clear();
@@ -272,7 +325,7 @@ namespace RitsukageGif.Desktop
                     }
                     else
                     {
-                        node.DoubleTapped += async (_, args) =>
+                        node.Tapped += async (_, args) =>
                         {
                             args.Handled = true;
                             await Guard(() => OpenDocumentAsync(entry.FullName));
@@ -287,6 +340,9 @@ namespace RitsukageGif.Desktop
 
                     items.Add(node);
                     if (entry.Directory && _workspaceExpanded.Contains(entry.FullName)) node.IsExpanded = true;
+                    if (items.Count % 64 != 0) continue;
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (_workspaceDisposed || revision != _workspaceRevision) return;
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException

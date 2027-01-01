@@ -86,17 +86,22 @@ namespace RitsukageGif.Desktop
             InvalidateVisual();
         }
 
-        public PixelPoint Snap(PixelPoint point, int mode)
+        internal int? FindEdge(PixelPoint point, bool vertical)
         {
-            if (mode == 0 || _radius == 0) return point;
-            var x = point.X - _monitor.X;
-            var y = point.Y - _monitor.Y;
-            var sx = x;
-            var sy = y;
-            // Local edge sampling is bounded to the monitor; no giant virtual-screen Sobel bitmap.
-            if ((mode & 2) != 0) sx = _edges.Find(x, y, true, _radius, _threshold, Scale);
-            if ((mode & 1) != 0) sy = _edges.Find(y, x, false, _radius, _threshold, Scale);
-            return new(sx + _monitor.X, sy + _monitor.Y);
+            var region = _monitor;
+            var edges = _edges;
+            if (WindowFrame is { } frame && point.X >= frame.Region.X && point.X <= frame.Region.Right &&
+                point.Y >= frame.Region.Y && point.Y <= frame.Region.Bottom)
+            {
+                region = frame.Region;
+                edges = frame.Edges;
+            }
+
+            var x = point.X - region.X;
+            var y = point.Y - region.Y;
+            return vertical
+                ? edges.Find(x, y, true, _radius, _threshold, Scale) + region.X
+                : edges.Find(y, x, false, _radius, _threshold, Scale) + region.Y;
         }
 
         public override void Render(DrawingContext context)
@@ -173,12 +178,14 @@ namespace RitsukageGif.Desktop
             var pointer = MagnifierPointer ?? Mouse;
             var sampleCanvas = MagnifierSampleCanvas ?? (ownsHints ? this : null);
             _hintStatusBounds = _hintActionsBounds = default;
+            var guides = SnapGuideBounds();
             _hintMagnifierBounds = sampleCanvas is not null && _monitor.Contains(pointer)
-                ? GetMagnifierFrame(new((pointer.X - _monitor.X) / Scale, (pointer.Y - _monitor.Y) / Scale))
+                ? GetMagnifierFrame(new((pointer.X - _monitor.X) / Scale, (pointer.Y - _monitor.Y) / Scale), guides)
                 : default;
 
             if (ownsHints) DrawHint(context, mouse, true);
             DrawAuxiliaryLines(context, mouse);
+            DrawSnapGuides(context, guides);
             if (ownsHints) DrawHint(context, mouse);
             if (sampleCanvas is null || _hintMagnifierBounds is not { Width: > 0, Height: > 0 } lens) return;
             context.DrawRectangle(HintBackground, HintBorder, lens, 6, 6);

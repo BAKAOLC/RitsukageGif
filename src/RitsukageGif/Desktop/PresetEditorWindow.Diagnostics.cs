@@ -1,5 +1,4 @@
 using Avalonia.Controls;
-using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Media;
 
@@ -13,9 +12,8 @@ namespace RitsukageGif.Desktop
 
         private void ConfigureDiagnostics()
         {
-            _diagnostics.ItemTemplate = new FuncDataTemplate<ScriptDiagnostic?>((diagnostic, _) =>
+            _diagnostics.ItemTemplate = ListItemTemplate.Create<ScriptDiagnostic>(diagnostic =>
             {
-                if (diagnostic is null) return new TextBlock();
                 var panel = new Grid
                     { ColumnDefinitions = new("Auto,Auto,*"), Margin = new(4, 2) };
                 var file = new TextBlock
@@ -91,6 +89,7 @@ namespace RitsukageGif.Desktop
             if (diagnostic is null) return;
             _runtimeDiagnostic = diagnostic with { Source = DiagnosticSource(diagnostic.Source) ?? _path };
             RefreshDiagnostics();
+            SelectPanel(PanelPage.Problems);
         }
 
         private void ShowRuntimeDiagnostic(PresetDebugSnapshot snapshot)
@@ -102,6 +101,7 @@ namespace RitsukageGif.Desktop
             if (_runtimeDiagnostic == diagnostic) return;
             _runtimeDiagnostic = diagnostic;
             RefreshDiagnostics();
+            SelectPanel(PanelPage.Problems);
         }
 
         private void RefreshDiagnostics()
@@ -113,6 +113,9 @@ namespace RitsukageGif.Desktop
                     : _analysisDiagnostics.Append(_runtimeDiagnostic)),
             ];
             _diagnostics.ItemsSource = _problemItems;
+            _problemCount.Text = _problemItems.Length.ToString();
+            _problemCount.Foreground = _problemItems.Length > 0 ? AppTheme.Error : AppTheme.Muted;
+            _noProblems.IsVisible = _problemItems.Length == 0;
             _colors.Diagnostics =
                 [.. _problemItems.Where(diagnostic => SameDiagnosticSource(diagnostic.Source, _path))];
         }

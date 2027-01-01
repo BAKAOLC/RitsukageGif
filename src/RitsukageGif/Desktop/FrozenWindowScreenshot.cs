@@ -12,6 +12,7 @@ namespace RitsukageGif.Desktop
             Target = target;
             Region = region;
             Pixels = pixels;
+            Edges = new(region.Width, region.Height, pixels);
             Hdr = nativeFrames?.Hdr ?? hdr;
             NativeFrames = nativeFrames;
             Bitmap = new(new(region.Width, region.Height), new(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
@@ -23,6 +24,7 @@ namespace RitsukageGif.Desktop
         internal WindowTarget Target { get; }
         internal PixelRect Region { get; }
         internal byte[] Pixels { get; }
+        internal SelectionEdgeDetector Edges { get; }
         internal CapturedFrame? Hdr { get; }
         internal CapturedFrameSet? NativeFrames { get; }
         internal WriteableBitmap Bitmap { get; }

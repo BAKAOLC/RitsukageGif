@@ -7,13 +7,13 @@ namespace RitsukageGif.Desktop
     {
         private void QueuePreview()
         {
-            if (_closed || _documentChanging) return;
+            if (_closed || _documentChanging || _empty) return;
             _previewWork?.Cancel();
             var version = ++_previewVersion;
             if (!_retainDocumentPreview && !Session.HasMosaicAnnotations) _canvas.ClearPreview();
             RefreshSurfaceRendering();
             QueueHdrPreview();
-            if (Session.IsBusy) return;
+            if (Session.IsBusy || Session is { HasAnnotations: false, IsDrawing: false, IsEditingText: false }) return;
             Dispatcher.UIThread.Post(() =>
             {
                 if (!_closed && version == _previewVersion) _ = UpdateSdrPreviewAsync(version);

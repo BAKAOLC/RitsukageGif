@@ -178,4 +178,4 @@ BGRA 按从上到下、每行 `width * 4` 字节紧密排列。宽高各不超�
 ffmpeg -re -f lavfi -i "testsrc2=size=320x180:rate=30" -an -c:v mpeg2video -f mpegts "tcp://127.0.0.1:49153"
 ```
 
-录制端使用 `source channel "video";`。MPEG-TS 直接发送视频字节，不发送 `RGIP` 包头，也不读取 `RGIH` 握手；接收端需要 FFmpeg。多个源需要精确时间对齐时，使用带共同时间基准的 framed 时间戳。
+录制端使用 `source channel "video";`。MPEG-TS 直接发送视频字节，不发送 `RGIP` 包头，也不读取 `RGIH` 握手。接收端优先使用系统解码器。多个源需要精确时间对齐时，使用带共同时间基准的 framed 时间戳。

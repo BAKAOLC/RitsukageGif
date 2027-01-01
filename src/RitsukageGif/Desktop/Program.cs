@@ -50,7 +50,9 @@ namespace RitsukageGif.Desktop
                     return StructuredRecognitionProcess.RunWorker(models, parentId);
                 case ["--structured-recognition-worker", ..]: return 2;
                 case ["--animation-import-worker", var input, var directory]:
-                    return AnimationImportProcess.RunWorker(input, directory);
+                    return AnimationImportProcess.RunWorker(input, directory, false);
+                case ["--animation-import-worker", var input, var directory, "--progress"]:
+                    return AnimationImportProcess.RunWorker(input, directory, true);
                 case ["--animation-import-worker", ..]: return 2;
                 case ["--diagnostic-monitor", var process, var session] when int.TryParse(process, out var processId):
                     return CrashSessionMonitor.Run(processId, session);
